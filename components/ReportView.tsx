@@ -1,12 +1,11 @@
 import React, { useState, useCallback, useRef, useEffect } from 'react';
 import { ViewState, UserAccount, WrongAnswerRecord, Writing, ReadingLog } from '../types';
-import { ConsultationService, AuthService, WritingService, ReadingLogService } from '../services/api';
-import { getGradeSegment } from '../data/gradeSegments';
-import {
-  Radar, RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis,
-  LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer
-} from 'recharts';
-
+import { AuthService, WritingService, ReadingLogService } from '../services/api';
+import ConsultationPanel from './ConsultationPanel';
+import { describeAssessment, ASSESSMENT_CATEGORIES } from '../utils/assessment';
+import LiteracyBands from './report/LiteracyBands';
+import ParentReportSummary from './report/ParentReportSummary';
+import ShortResponsePanel from './report/ShortResponsePanel';
 interface ReportViewProps {
   user: UserAccount | null;
   currentView: ViewState;
@@ -15,13 +14,14 @@ interface ReportViewProps {
   onStartTest: () => void;
   onOpenWriting?: () => void; // 글쓰기 노트 화면으로 이동
   onOpenReading?: (book?: { bookTitle: string; author?: string }) => void; // 독서 기록장으로 이동 (추천 도서 프리필 지원)
-  onOpenCareer?: () => void; // 진로·적성 리포트로 이동
+  onOpenLearning?: () => void;
+  showLearningRecords?: boolean;
   isTeacherView?: boolean; // 선생님 상담 모드에서 렌더링될 때 true (코멘트 작성 가능)
 }
 
 const LOGO_URL = "https://lh3.googleusercontent.com/u/0/d/16S6A8l-NgtMiOb8mjf1-hLv0AgxnX-dc=w1000-h1000";
 
-const ReportView: React.FC<ReportViewProps> = ({ user, onLogout, onStartTest, onOpenWriting, onOpenReading, onOpenCareer, isTeacherView = false }) => {
+const ReportView: React.FC<ReportViewProps> = ({ user, onLogout, onStartTest, onOpenWriting, onOpenReading, onOpenLearning, isTeacherView = false, showLearningRecords = isTeacherView }) => {
   const hasResult = !!user?.testResult;
   const bookSectionRef = useRef<HTMLDivElement>(null);
 
@@ -34,16 +34,6 @@ const ReportView: React.FC<ReportViewProps> = ({ user, onLogout, onStartTest, on
     setNoteStatus('saving');
     const ok = await AuthService.updateTestResultNote(user.uid, teacherNote);
     setNoteStatus(ok ? 'saved' : 'idle');
-  };
-
-  // 상담 신청 (학부모/학생용)
-  const [consultState, setConsultState] = useState<'idle' | 'submitting' | 'submitted' | 'error'>('idle');
-
-  const handleRequestConsultation = async () => {
-    if (!user || consultState === 'submitting' || consultState === 'submitted') return;
-    setConsultState('submitting');
-    const ok = await ConsultationService.requestConsultation(user);
-    setConsultState(ok ? 'submitted' : 'error');
   };
 
   // 오답 복습 모드
@@ -69,131 +59,21 @@ const ReportView: React.FC<ReportViewProps> = ({ user, onLogout, onStartTest, on
     setRetryRevealed(new Set());
   }, []);
 
-  const displayCompetencies = user?.testResult?.competencies || [
-    { label: '어휘력', score: 0, average: 60, correct: 0, total: 0 },
-    { label: '사실적 이해', score: 0, average: 75, correct: 0, total: 0 },
-    { label: '추론적 이해', score: 0, average: 70, correct: 0, total: 0 },
-    { label: '비판적 이해', score: 0, average: 68, correct: 0, total: 0 },
-    { label: '구조적 이해', score: 0, average: 62, correct: 0, total: 0 },
-  ];
-
-  // 평가된 역량만 필터링
+  const displayCompetencies = ASSESSMENT_CATEGORIES.map(label => {
+    const item = user?.testResult?.competencies.find(c => c.label === label);
+    return item ? { ...item, score: item.total ? Math.round(item.correct / item.total * 100) : 0 }
+      : { label, score: 0, correct: 0, total: 0 };
+  });
   const evaluatedCompetencies = displayCompetencies.filter(c => c.total > 0);
   const unevaluatedCompetencies = displayCompetencies.filter(c => c.total === 0);
-
-  // 전문가 종합의견 생성 (역량 조합 패턴 기반 개인화 피드백)
-  const generateExpertOpinion = () => {
-    if (!hasResult || evaluatedCompetencies.length === 0) return null;
-
-    const totalScore = user?.testResult?.totalScore || 0;
-    const strengths = evaluatedCompetencies.filter(c => c.score >= 80).map(c => c.label);
-    const careZones = evaluatedCompetencies.filter(c => c.score < 60).map(c => c.label);
-    const midZones = evaluatedCompetencies.filter(c => c.score >= 60 && c.score < 80).map(c => c.label);
-    const level = user?.testResult?.level || 'Level 1';
-
-    // 1. 역량 조합 패턴 분석 (문해력 전문가 관점)
-    const getScoreOf = (label: string) => evaluatedCompetencies.find(c => c.label === label)?.score || 0;
-    const vocabScore = getScoreOf('어휘력');
-    const factScore = getScoreOf('사실적 이해');
-    const inferScore = getScoreOf('추론적 이해');
-    const structScore = getScoreOf('구조적 이해');
-    const critScore = getScoreOf('비판적 이해');
-
-    // 패턴 진단
-    type PatternInfo = { name: string; emoji: string; detail: string; coaching: string };
-    let pattern: PatternInfo;
-
-    if (vocabScore >= 80 && factScore >= 80 && inferScore < 60) {
-      pattern = {
-        name: '기초탄탄·추론약점형',
-        emoji: '🔍',
-        detail: '어휘력과 사실적 이해의 기초가 탄탄하여 글을 읽는 기본기는 충분합니다. 하지만 행간의 의미를 읽어내는 추론 능력이 아직 발달 중입니다.',
-        coaching: '"왜 그럴까?", "다음에 어떤 일이 일어날까?" 같은 질문을 던지며 책을 읽는 습관을 들이면, 기존의 탄탄한 기초 위에 추론력이 빠르게 쌓일 수 있습니다.'
-      };
-    } else if (vocabScore < 60) {
-      pattern = {
-        name: '어휘 흔들림형',
-        emoji: '📚',
-        detail: '어휘력은 모든 문해력의 뿌리입니다. 현재 어휘 기반이 흔들리면서 다른 영역의 점수에도 영향을 주고 있을 가능성이 높습니다.',
-        coaching: '매일 10분씩 새 단어 3개를 문맥 속에서 만나고, 직접 문장을 만들어 보는 활동을 4주간 꾸준히 하면 어휘력뿐 아니라 전반적인 독해력이 함께 향상됩니다.'
-      };
-    } else if (critScore < 60 && structScore < 60) {
-      pattern = {
-        name: '비판·구조 도전형',
-        emoji: '🏗️',
-        detail: '글을 읽고 정보를 찾는 능력은 양호하지만, 글의 전체 구조를 파악하고 필자의 주장을 평가하는 고차원적 사고가 아직 발달 중입니다.',
-        coaching: '논설문이나 신문 사설을 읽으며 "이 글의 주장은 무엇인가?", "근거는 타당한가?"를 함께 토론하는 활동이 효과적입니다. 글의 뼈대(서론·본론·결론)를 색연필로 표시하는 것도 좋은 훈련법입니다.'
-      };
-    } else if (totalScore >= 85 && strengths.length >= 4) {
-      pattern = {
-        name: '올라운더 마스터형',
-        emoji: '🏆',
-        detail: '5대 역량이 고르게 높은 수준으로, 문해력의 균형 잡힌 발달이 인상적입니다. 학년 대비 매우 우수한 성취도를 보이고 있습니다.',
-        coaching: '현재 수준을 유지하면서 더 긴 비문학 텍스트(과학 논문 요약, 경제 기사 등)에 도전하고, 자신의 의견을 200자 이내로 정리하는 비평문 쓰기에 도전해 보세요.'
-      };
-    } else if (totalScore >= 70 && careZones.length === 0) {
-      pattern = {
-        name: '안정 성장형',
-        emoji: '📈',
-        detail: '전 영역에서 기준 이상의 성취를 보이며 안정적으로 성장하고 있습니다. 특별히 취약한 영역 없이 균형 잡힌 발달이 돋보입니다.',
-        coaching: `${midZones.length > 0 ? midZones[0] + ' 영역을 80점 이상으로 끌어올리는 데 집중하면' : '현재 강점을 유지하면서 새로운 장르에 도전하면'} 다음 단계 레벨업이 빠르게 이루어질 수 있습니다.`
-      };
-    } else if (inferScore >= 80 && factScore < 60) {
-      pattern = {
-        name: '직관형 독자',
-        emoji: '💡',
-        detail: '글의 숨겨진 의미를 잘 포착하는 뛰어난 직관력을 가지고 있습니다. 다만 지문에 명시된 사실을 꼼꼼히 확인하는 습관이 보완되면 더욱 정확한 독해가 가능합니다.',
-        coaching: '글을 읽은 후 "이 글에서 확실히 알 수 있는 사실 3가지"를 적어보는 훈련을 하면, 추론력은 유지하면서 사실적 이해력이 크게 향상됩니다.'
-      };
-    } else {
-      pattern = {
-        name: '성장 잠재형',
-        emoji: '🌱',
-        detail: `${user?.name} 학생은 문해력 성장의 가장 중요한 시기에 있습니다. ${strengths.length > 0 ? strengths.join(', ') + '에서 긍정적인 잠재력이 보입니다.' : '체계적인 훈련을 통해 빠르게 성장할 수 있는 잠재력을 가지고 있습니다.'}`,
-        coaching: '전문 선생님과 함께 매주 1편의 글을 깊이 있게 분석하는 정독 훈련을 시작하면, 3개월 내에 눈에 띄는 변화를 경험할 수 있습니다.'
-      };
-    }
-
-    // 2. 종합 의견 조합
-    let overallAssessment = `${pattern.emoji} **[${pattern.name}]** — ${pattern.detail}`;
-    let recommendation = pattern.coaching;
-
-    // Care Zone이 있으면 추가 강조
-    if (careZones.length > 0 && totalScore < 80) {
-      overallAssessment += ` 특히 **[${careZones.join(', ')}]** 영역은 전문가와 함께하는 **집중 케어 구간(Care Zone)**으로, 이 시기에 집중 훈련하면 전체 성취도가 급격히 상승합니다.`;
-    }
-
-    // 3. 잠재 점수 계산 (Care Zone 개선 가중 반영)
-    const careZonePotential = careZones.length > 0
-      ? careZones.reduce((acc, cz) => {
-        const czScore = getScoreOf(cz);
-        return acc + (70 - czScore) * 0.5; // Care Zone이 70점까지 오르면 얼마나 오르는지
-      }, 0) / evaluatedCompetencies.length
-      : (100 - totalScore) * 0.2;
-    const potentialScore = Math.min(98, Math.round(totalScore + careZonePotential + (100 - totalScore) * 0.15));
-
-    return {
-      overallAssessment,
-      recommendation,
-      level,
-      totalScore,
-      strengths,
-      careZones,
-      potentialScore,
-      isLevelUpPhase: totalScore < 70,
-      patternName: pattern.name
-    };
-  };
-
-  const expertOpinion = generateExpertOpinion();
-  const gradeSegment = getGradeSegment(user?.grade || '');
+  const expertOpinion = user?.testResult ? describeAssessment(user.testResult) : null;
 
   // 이번 달 쓴 글 + 읽은 책 (월간 리포트 항목)
   const [monthlyWritings, setMonthlyWritings] = useState<Writing[]>([]);
   const [monthlyReadings, setMonthlyReadings] = useState<ReadingLog[]>([]);
   useEffect(() => {
     const loadMonthly = async () => {
-      if (!user?.uid) return;
+      if (!user?.uid || !showLearningRecords) return;
       const now = new Date();
       const thisMonth = (dateStr: string) => {
         const d = new Date(dateStr);
@@ -207,20 +87,7 @@ const ReportView: React.FC<ReportViewProps> = ({ user, onLogout, onStartTest, on
       setMonthlyReadings(allReadings.filter(r => thisMonth(r.finishedAt)));
     };
     loadMonthly();
-  }, [user?.uid]);
-
-  // 월간 리포트 항목 6: "글쓰기에서 좋아진 점" — 직전 회차 대비 향상된 역량 (이력이 있을 때만)
-  const improvedAreas = (() => {
-    if (!user?.testHistory || user.testHistory.length < 2) return null;
-    const prev = user.testHistory[user.testHistory.length - 2];
-    const curr = user.testHistory[user.testHistory.length - 1];
-    return curr.competencies
-      .filter(c => {
-        const prevScore = prev.competencies.find(p => p.label === c.label)?.score;
-        return prevScore !== undefined && c.score > prevScore;
-      })
-      .map(c => c.label);
-  })();
+  }, [user?.uid, showLearningRecords]);
 
   return (
     <div className="flex min-h-screen w-full bg-background-light font-display">
@@ -237,22 +104,17 @@ const ReportView: React.FC<ReportViewProps> = ({ user, onLogout, onStartTest, on
 
         <nav className="flex-1 space-y-3">
           {[
-            { icon: 'dashboard', label: '성장 대시보드', active: true, onClick: undefined, comingSoon: false },
+            { icon: 'dashboard', label: showLearningRecords ? '평가와 학습 기록' : '읽기 평가 결과', active: true, onClick: undefined, comingSoon: false },
             { icon: 'quiz', label: '문해력 평가', active: false, onClick: onStartTest, comingSoon: false },
-            { icon: 'edit_note', label: '글쓰기 노트', active: false, onClick: onOpenWriting, comingSoon: !onOpenWriting },
-            { icon: 'book_2', label: '독서 기록장', active: false, onClick: onOpenReading ? () => onOpenReading() : undefined, comingSoon: !onOpenReading },
-            { icon: 'explore', label: '진로 탐색', active: false, onClick: onOpenCareer, comingSoon: !onOpenCareer },
-            {
-              icon: 'auto_stories', label: 'AI 맞춤 도서', active: false, comingSoon: false,
-              onClick: hasResult ? () => bookSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }) : undefined
-            },
-            { icon: 'edit_square', label: '수행평가 가이드', active: false, onClick: undefined, comingSoon: true },
-            { icon: 'settings', label: '계정 설정', active: false, onClick: undefined, comingSoon: true },
+            ...(showLearningRecords && onOpenWriting ? [{ icon: 'edit_note', label: '글쓰기 노트', active: false, onClick: onOpenWriting, comingSoon: false }] : []),
+            ...(showLearningRecords && onOpenReading ? [{ icon: 'book_2', label: '독서 기록장', active: false, onClick: () => onOpenReading(), comingSoon: false }] : []),
+            ...(onOpenLearning && user?.consentScope !== 'DIAGNOSTIC_V1' ? [{ icon: 'book', label: showLearningRecords ? '평가 결과로 돌아가기' : '기존 학습 기록', active: false, onClick: onOpenLearning, comingSoon: false }] : []),
+            ...(!isTeacherView && hasResult ? [{ icon: 'support_agent', label: '학습 상담', active: false, onClick: () => document.getElementById('consultation')?.scrollIntoView({ behavior: 'smooth' }), comingSoon: false }] : []),
           ].map(item => (
-            <div
+            <button type="button"
               key={item.label}
               onClick={item.comingSoon ? undefined : item.onClick}
-              className={`flex items-center gap-4 p-4 rounded-2xl transition-all ${item.comingSoon
+              className={`w-full text-left flex items-center gap-4 p-4 rounded-2xl transition-all ${item.comingSoon
                 ? 'text-gray-300 cursor-not-allowed'
                 : `cursor-pointer ${item.active ? 'bg-primary/10 text-primary font-black shadow-sm' : 'text-gray-400 hover:bg-gray-50'}`
                 }`}
@@ -262,7 +124,7 @@ const ReportView: React.FC<ReportViewProps> = ({ user, onLogout, onStartTest, on
               {item.comingSoon && (
                 <span className="ml-auto text-[10px] font-black bg-gray-100 text-gray-400 px-2 py-1 rounded-full">준비중</span>
               )}
-            </div>
+            </button>
           ))}
         </nav>
 
@@ -279,22 +141,21 @@ const ReportView: React.FC<ReportViewProps> = ({ user, onLogout, onStartTest, on
       <main className="flex-1 p-6 md:p-12 lg:p-20 max-w-7xl mx-auto w-full overflow-y-auto custom-scrollbar">
         {/* Profile Section */}
         <section className="bg-white rounded-[3rem] p-6 sm:p-10 mb-10 border border-gray-100 shadow-sm flex flex-col lg:flex-row items-center gap-6 lg:gap-8">
-          <div
-            className="rounded-full h-24 w-24 sm:h-28 sm:w-28 lg:h-36 lg:w-36 border-8 border-primary/5 shadow-inner bg-cover bg-center shrink-0"
-            style={{ backgroundImage: `url(https://picsum.photos/seed/${user?.id || 'user'}/200/200)` }}
-          />
+          <div aria-hidden="true" className="rounded-full h-24 w-24 bg-primary/5 flex items-center justify-center shrink-0">
+            <span className="material-symbols-outlined text-primary text-5xl">person</span>
+          </div>
           <div className="text-center lg:text-left flex-1 min-w-0 w-full lg:w-auto">
-            <h2 className="text-2xl sm:text-3xl lg:text-4xl font-black text-navy mb-3 tracking-tight break-keep">안녕하세요, {user?.name || '가치인'} 학생!</h2>
+            <h2 className="text-2xl sm:text-3xl lg:text-4xl font-black text-navy mb-3 tracking-tight break-keep">{user?.name || '가치인'} 학생의 {showLearningRecords ? '평가와 학습 기록' : '읽기 평가'}</h2>
             <p className="text-gray-400 text-base sm:text-lg font-bold break-keep">{user?.school} · {user?.grade}</p>
           </div>
           <div className="flex gap-4 w-full lg:w-auto justify-center flex-wrap shrink-0">
             <div className="bg-navy/5 px-6 py-4 rounded-3xl text-center flex-1 lg:flex-none min-w-[120px]">
               <p className="text-navy/40 text-[10px] font-black tracking-widest uppercase mb-1">Diagnosis</p>
-              <p className="text-navy font-black text-xl">{hasResult ? '분석완료' : '진단대기'}</p>
+              <p className="text-navy font-black text-xl">{hasResult ? '응답 채점 완료' : '평가 대기'}</p>
             </div>
             <div className="bg-primary/5 px-6 py-4 rounded-3xl text-center flex-1 lg:flex-none min-w-[120px]">
-              <p className="text-primary/60 text-[10px] font-black tracking-widest uppercase mb-1">Core Level</p>
-              <p className="text-navy font-black text-xl">{hasResult ? user.testResult?.level : '-'}</p>
+              <p className="text-primary/60 text-[10px] font-black tracking-widest uppercase mb-1">정답 수</p>
+              <p className="text-navy font-black text-xl">{expertOpinion ? `${expertOpinion.correct}/${expertOpinion.total} 정답` : '-'}</p>
             </div>
           </div>
         </section>
@@ -304,18 +165,18 @@ const ReportView: React.FC<ReportViewProps> = ({ user, onLogout, onStartTest, on
             {/* Promo Card 1: Bloom's Taxonomy */}
             <div className="bg-navy rounded-[3.5rem] p-12 md:p-16 text-white relative overflow-hidden shadow-2xl shadow-navy/30 flex flex-col justify-center min-h-[450px]">
               <div className="absolute top-0 right-0 w-80 h-80 bg-primary/20 rounded-full blur-[100px] -mr-40 -mt-40"></div>
-              <p className="text-primary text-sm font-black tracking-[0.3em] uppercase mb-6">Bloom's Taxonomy Based</p>
+              <p className="text-primary text-sm font-black tracking-[0.3em] uppercase mb-6">읽기 학습의 출발점</p>
               <h3 className="text-4xl font-black leading-tight mb-8 break-keep">
-                지식에서 평가까지,<br />6단계 정밀 사고력 진단
+                어떻게 읽고 이해하는지,<br />함께 확인해보세요
               </h3>
               <p className="text-white/60 text-lg font-medium leading-relaxed mb-12 break-keep">
-                단순히 점수를 매기는 시험이 아닙니다. 아이가 지닌 사고의 깊이를 측정하고, 성취(Gain)를 향한 로드맵을 설계합니다.
+                학년에 맞춰 준비한 글을 읽고 문제를 풀어봅니다. 결과와 답을 고른 이유를 함께 살펴보며 다음 학습을 계획합니다.
               </p>
               <button
                 onClick={onStartTest}
                 className="w-full md:w-max bg-primary text-white font-black px-12 py-6 rounded-[2rem] shadow-xl shadow-primary/30 hover:brightness-105 active:scale-95 transition-all text-2xl flex items-center justify-center gap-3"
               >
-                AI 정밀 진단 시작
+                읽기 평가 시작
                 <span className="material-symbols-outlined text-3xl">rocket_launch</span>
               </button>
             </div>
@@ -323,9 +184,9 @@ const ReportView: React.FC<ReportViewProps> = ({ user, onLogout, onStartTest, on
             {/* Promo Card 2: 3-in-1 System */}
             <div className="grid grid-cols-1 gap-6">
               {[
-                { icon: 'history_edu', color: 'text-primary', bg: 'bg-primary/5', title: '수행평가 내신 직결', desc: '글쓰기와 토론 과정을 수행평가 기준에 맞춰 설계하여 별도 대비 없이도 만점으로 연결합니다.' },
-                { icon: 'hub', color: 'text-secondary', bg: 'bg-secondary/5', title: '올인원 통합 교육', desc: '독서·논술·토론을 한 번에 해결하여 다른 과목까지 확장되는 학습 효과를 누리세요.' },
-                { icon: 'verified_user', color: 'text-navy', bg: 'bg-navy/5', title: '가치를 창출하는 사람', desc: '지식 습득을 넘어 좋은 성품과 리더십을 갖춘 가치 있는 인재로 성장시킵니다.' },
+                { icon: 'history_edu', color: 'text-primary', bg: 'bg-primary/5', title: '이번 평가에서 보는 것', desc: '제시된 글과 문제에 대한 실제 응답을 확인합니다. 이번에 출제하지 않은 영역은 따로 표시합니다.' },
+                { icon: 'hub', color: 'text-secondary', bg: 'bg-secondary/5', title: '결과를 읽는 방법', desc: '정답·오답·미응답과 문항 해설을 살펴봅니다. 짧은 평가만으로 아이의 능력 전체를 단정하지 않습니다.' },
+                { icon: 'verified_user', color: 'text-navy', bg: 'bg-navy/5', title: '상담은 원할 때', desc: '평가 결과를 먼저 확인한 뒤 궁금한 점이 있으면 상담을 신청할 수 있습니다.' },
               ].map(card => (
                 <div key={card.title} className="bg-white p-10 rounded-[2.5rem] border border-gray-50 shadow-sm flex items-start gap-6 group hover:shadow-md transition-shadow">
                   <div className={`w-16 h-16 ${card.bg} rounded-[1.5rem] flex items-center justify-center ${card.color} shrink-0`}>
@@ -341,83 +202,48 @@ const ReportView: React.FC<ReportViewProps> = ({ user, onLogout, onStartTest, on
           </div>
         ) : (
           <div className="space-y-10">
-            {/* Recharts Graphs */}
-
-            {/* 1. Radar Chart: 5대 역량 분석 */}
-            <div className="bg-white rounded-[3.5rem] p-12 md:p-16 border border-gray-100 shadow-sm flex flex-col items-center">
-              <h3 className="text-2xl font-black text-navy mb-8 flex items-center gap-4 w-full">
-                <span className="material-symbols-outlined text-primary text-4xl">pentagon</span>
-                역량 밸런스 분석
-              </h3>
-              <div className="w-full h-[300px] md:h-[400px]">
-                <ResponsiveContainer width="100%" height="100%">
-                  <RadarChart cx="50%" cy="50%" outerRadius="80%" data={evaluatedCompetencies}>
-                    <PolarGrid />
-                    <PolarAngleAxis dataKey="label" tick={{ fill: '#1e293b', fontSize: 14, fontWeight: 'bold' }} />
-                    <PolarRadiusAxis angle={30} domain={[0, 100]} />
-                    <Radar
-                      name="나의 점수"
-                      dataKey="score"
-                      stroke="#6366f1"
-                      strokeWidth={3}
-                      fill="#6366f1"
-                      fillOpacity={0.4}
-                    />
-                    <Radar
-                      name="평균 점수"
-                      dataKey="average"
-                      stroke="#94a3b8"
-                      strokeWidth={2}
-                      fill="#94a3b8"
-                      fillOpacity={0.1}
-                      strokeDasharray="4 4"
-                    />
-                    <Legend />
-                  </RadarChart>
-                </ResponsiveContainer>
-              </div>
-              <p className="text-gray-400 text-center font-medium mt-4">
-                * 파란색 영역이 넓을수록 역량이 고르게 발달한 상태입니다.
+            {!isTeacherView && !showLearningRecords ? <ParentReportSummary result={user.testResult!} history={user.testHistory} /> : <div className="bg-white rounded-[3rem] p-8 md:p-12 border border-gray-100 shadow-sm space-y-5">
+              <h3 className="text-2xl font-black text-navy">이번 평가에서 확인한 내용</h3>
+              <p className="text-sm text-gray-500" role="status">{user.testResult?.verification === 'SERVER'
+                ? '서버에 저장된 답안과 고정된 시험지로 채점한 결과입니다.'
+                : '이전 방식으로 저장된 참고 기록입니다. 서버에서 답안과 채점을 검증한 결과는 아닙니다.'}</p>
+              {user.testResult?.verification === 'SERVER' && user.testResult.gradeAtStart && <p className="text-sm text-gray-500">응시 당시 학년: {user.testResult.gradeAtStart}</p>}
+              <p className="text-navy font-medium leading-relaxed">{expertOpinion?.overallAssessment}</p>
+              <p className="text-sm text-gray-500 leading-relaxed">
+                문항 수와 난도에 따라 결과가 달라질 수 있습니다. 또래 순위·전국 평균·앞으로의 점수는 제공하지 않습니다.
+                글쓰기와 읽기 습관은 실제 글과 풀이 과정, 교사 관찰을 통해 따로 확인합니다.
               </p>
-            </div>
-
-            {/* 2. Growth History Chart (if applicable) */}
-            {user?.testHistory && user.testHistory.length >= 2 && (
-              <div className="bg-white rounded-[3.5rem] p-12 md:p-16 border border-gray-100 shadow-sm">
-                <h3 className="text-2xl font-black text-navy mb-8 flex items-center gap-4">
-                  <span className="material-symbols-outlined text-secondary text-4xl">trending_up</span>
-                  성장 추이 그래프
-                  <span className="text-sm font-bold text-gray-400 ml-auto">{user.testHistory.length}회 평가</span>
-                </h3>
-
-                <div className="w-full h-[300px] md:h-[350px]">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={user.testHistory.map((t, i) => ({
-                      name: `${i + 1}회차`,
-                      score: t.totalScore,
-                      date: new Date(t.generatedAt).toLocaleDateString()
-                    }))}>
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                      <XAxis dataKey="name" tick={{ fill: '#64748b', fontSize: 12 }} />
-                      <YAxis domain={[0, 100]} tick={{ fill: '#64748b', fontSize: 12 }} />
-                      <Tooltip
-                        contentStyle={{ borderRadius: '16px', border: 'none', boxShadow: '0 4px 20px rgba(0,0,0,0.1)' }}
-                        labelStyle={{ color: '#94a3b8', fontWeight: 'bold' }}
-                      />
-                      <Line type="monotone" dataKey="score" stroke="#6366f1" strokeWidth={4} activeDot={{ r: 8 }} />
-                    </LineChart>
-                  </ResponsiveContainer>
+              {!isTeacherView && <a href="#consultation" className="inline-block text-secondary font-bold underline">결과에 대해 상담하고 싶어요</a>}
+              {user?.testResult?.responseSummary ? (
+                <p className="text-sm font-bold text-navy">응답 {user.testResult.responseSummary.answered}/{user.testResult.responseSummary.total}문항 · 미응답 {user.testResult.responseSummary.unanswered}문항</p>
+              ) : <p className="text-sm text-gray-500">과거 결과에는 미응답 수가 따로 기록되지 않았습니다.</p>}
+              {user?.testHistory && user.testHistory.length >= 2 && (
+                <div className="border-t border-gray-100 pt-5">
+                  <h4 className="font-black text-navy mb-3">평가 기록</h4>
+                  <p className="text-sm text-gray-500 mb-3">회차마다 문항과 난도가 다를 수 있어 정답 수의 차이를 실력 향상으로 해석하지 않습니다.</p>
+                  <ul className="space-y-2 text-sm text-navy">
+                    {user.testHistory.map((result, i) => {
+                      const record = describeAssessment(result);
+                      return <li key={`${result.attemptId || result.generatedAt}-${i}`}>
+                        {i + 1}회 · {new Date(result.generatedAt).toLocaleDateString('ko-KR')} · {record.correct}/{record.total}문항 정답
+                      </li>;
+                    })}
+                  </ul>
                 </div>
-              </div>
-            )}
+              )}
+            </div>}
 
-
+            {user.testResult?.verification === 'SERVER' && user.testResult.attemptId && user.uid && <div key={`${user.uid}-${user.testResult.attemptId}`}><ShortResponsePanel
+              studentUid={user.uid} attemptId={user.testResult.attemptId}
+              canSubmit={!isTeacherView && user.role === 'STUDENT'} /></div>}
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-10">
               {/* Competency Report (Existing logic reinforced with B.I style) */}
-              <div className="lg:col-span-2 bg-white rounded-[3.5rem] p-12 md:p-16 border border-gray-100 shadow-sm">
+              <details open={isTeacherView || showLearningRecords} className="lg:col-span-2 bg-white rounded-[2rem] p-6 md:p-10 border border-gray-100 shadow-sm">
+                <summary className="cursor-pointer text-xl font-black text-navy">전체 영역 결과와 문항 해설</summary>
+                <div className="mt-8">
                 <h3 className="text-2xl font-black text-navy mb-12 flex items-center gap-4">
                   <span className="material-symbols-outlined text-primary text-4xl">insights</span>
-                  역량별 정밀 분석 리포트
+                  영역별 응답 결과
                   {user?.testHistory && user.testHistory.length > 1 && (
                     <span className="text-sm font-bold text-gray-400 ml-auto">
                       {user.testHistory.length}회차 결과
@@ -437,23 +263,17 @@ const ReportView: React.FC<ReportViewProps> = ({ user, onLogout, onStartTest, on
                         </div>
                         <div className="flex items-baseline gap-2">
                           <span className="text-3xl font-black text-primary">{item.score}%</span>
-                          <span className="text-sm text-gray-300 font-bold uppercase tracking-widest">AVG {item.average}</span>
                         </div>
                       </div>
                       <div className="h-7 w-full bg-gray-50 rounded-full overflow-hidden shadow-inner relative">
-                        <div
-                          className="absolute h-full border-r-4 border-gray-200 bg-gray-100 z-0"
-                          style={{ width: `${item.average}%` }}
-                        ></div>
                         <div
                           className="h-full bg-primary rounded-full transition-all duration-[2000ms] shadow-lg relative z-10"
                           style={{ width: `${item.score}%` }}
                         ></div>
                       </div>
                       <p className="text-sm text-gray-400 font-medium">
-                        {item.score >= 80 ? '🎯 우수한 성취도를 보이고 있습니다!' :
-                          item.score >= 60 ? '📚 꾸준한 학습으로 더 성장할 수 있어요.' :
-                            '💪 집중 보완이 필요한 영역입니다.'}
+                        이번에 출제된 {item.total}문항의 정답률입니다. 적은 문항의 결과만으로 능력 수준을 확정하지 않습니다.
+                        {item.answered !== undefined && item.answered < item.total && ` 미응답 ${item.total - item.answered}문항이 포함되어 있습니다.`}
                       </p>
                     </div>
                   ))}
@@ -463,7 +283,7 @@ const ReportView: React.FC<ReportViewProps> = ({ user, onLogout, onStartTest, on
                     <div className="border-t border-gray-100 pt-8 mt-8">
                       <p className="text-sm text-gray-400 font-bold mb-4 flex items-center gap-2">
                         <span className="material-symbols-outlined text-lg">info</span>
-                        해당 학년군 평가 항목 외
+                        이번에 출제되지 않은 영역
                       </p>
                       <div className="flex flex-wrap gap-2">
                         {unevaluatedCompetencies.map((item) => (
@@ -476,25 +296,26 @@ const ReportView: React.FC<ReportViewProps> = ({ user, onLogout, onStartTest, on
                   )}
                 </div>
 
-                {/* 이달의 성장 리포트 (월간 자동 리포트 — 재등록 이유를 시스템으로 만드는 핵심 화면) */}
+                {/* 영역별 수준 밴드 + 오답 유형 (백분율 대신 쓰는 새 리포트 본체) */}
+                <LiteracyBands
+                  domains={user?.testResult?.domains}
+                  errorPattern={user?.testResult?.errorPattern}
+                  overallBand={user?.testResult?.overallBand}
+                  isProvisional={user?.testResult?.isProvisional}
+                  isTeacherView={isTeacherView}
+                />
+
+                {/* 평가 요약·교사 의견·선택적 학습 기록 */}
                 {expertOpinion && (
                   <div className="mt-12 pt-12 border-t border-gray-100">
                     <h4 className="text-xl font-black text-navy mb-6 flex items-center gap-3">
                       <span className="material-symbols-outlined text-secondary text-3xl">calendar_month</span>
-                      이달의 성장 리포트
+                      {showLearningRecords ? '평가 요약과 이달의 학습 기록' : '평가 요약과 교사 기록'}
                     </h4>
 
                     <div className="bg-gradient-to-br from-navy/5 to-primary/5 rounded-3xl p-8 space-y-6">
-                      {/* Level Badge Header */}
-                      <div className="flex items-center gap-4 mb-4">
-                        <span className={`px-4 py-2 rounded-xl text-sm font-black text-white ${expertOpinion.isLevelUpPhase ? 'bg-secondary animate-pulse' : 'bg-primary'}`}>
-                          {expertOpinion.isLevelUpPhase ? '🚀 LEVEL UP CHALLENGE' : '🏆 LEVEL MASTER'}
-                        </span>
-                        <span className="text-navy font-bold text-lg">{expertOpinion.level}</span>
-                      </div>
-
                       <div>
-                        <p className="text-sm text-gray-400 font-bold mb-2">📊 종합 평가</p>
+                        <p className="text-sm text-gray-400 font-bold mb-2">📊 응답 결과 요약</p>
                         <p className="text-navy font-medium leading-relaxed whitespace-pre-wrap">{expertOpinion.overallAssessment}</p>
                       </div>
 
@@ -502,7 +323,7 @@ const ReportView: React.FC<ReportViewProps> = ({ user, onLogout, onStartTest, on
                       <div className="bg-white rounded-2xl p-6 border border-gray-100">
                         <p className="text-sm text-gray-400 font-bold mb-2 flex items-center gap-2">
                           <span className="material-symbols-outlined text-indigo-400">forum</span>
-                          아이가 말로 표현한 생각
+                          교사 기록
                         </p>
                         {isTeacherView ? (
                           <div className="space-y-3">
@@ -530,22 +351,7 @@ const ReportView: React.FC<ReportViewProps> = ({ user, onLogout, onStartTest, on
                         )}
                       </div>
 
-                      <div className="flex flex-wrap gap-3">
-                        {expertOpinion.strengths.length > 0 && (
-                          <div className="flex items-center gap-2 bg-primary/10 text-primary px-4 py-2 rounded-full text-sm font-bold">
-                            <span className="material-symbols-outlined text-lg">trending_up</span>
-                            강점: {expertOpinion.strengths.join(', ')}
-                          </div>
-                        )}
-                        {/* Care Zone Visualization */}
-                        {expertOpinion.careZones.length > 0 && (
-                          <div className="flex items-center gap-2 bg-red-50 text-red-500 px-4 py-2 rounded-full text-sm font-bold border border-red-100 shadow-sm">
-                            <span className="material-symbols-outlined text-lg">medical_services</span>
-                            아직 부족한 점: {expertOpinion.careZones.join(', ')}
-                          </div>
-                        )}
-                      </div>
-
+                      {showLearningRecords && <>
                       {/* 이번 달 읽은 책 */}
                       <div className="bg-white rounded-2xl p-6 border border-gray-100">
                         <div className="flex items-center justify-between mb-2">
@@ -600,7 +406,7 @@ const ReportView: React.FC<ReportViewProps> = ({ user, onLogout, onStartTest, on
                               <div key={w.id} className="flex items-center justify-between text-sm bg-gray-50 rounded-xl px-4 py-2.5">
                                 <span className="text-navy font-medium truncate">{w.title} <span className="text-gray-400 text-xs">· {w.genre}</span></span>
                                 <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ml-2 ${w.status === 'TEACHER_CONFIRMED' ? 'bg-primary/10 text-primary' : 'bg-indigo-50 text-indigo-500'}`}>
-                                  {w.status === 'TEACHER_CONFIRMED' ? '피드백 완료' : 'AI 분석됨'}
+                                  {w.status === 'TEACHER_CONFIRMED' ? '교사 확인' : w.status === 'AI_REVIEWED' ? 'AI 초안 · 교사 미확인' : '제출 · 검토 대기'}
                                 </span>
                               </div>
                             ))}
@@ -608,45 +414,19 @@ const ReportView: React.FC<ReportViewProps> = ({ user, onLogout, onStartTest, on
                         )}
                       </div>
 
-                      {/* 2. 글쓰기에서 좋아진 점 */}
                       <div className="bg-white rounded-2xl p-6 border border-gray-100">
-                        <p className="text-sm text-gray-400 font-bold mb-2 flex items-center gap-2">
-                          <span className="material-symbols-outlined text-primary">auto_awesome</span>
-                          글쓰기에서 좋아진 점
-                        </p>
-                        <p className="text-navy font-medium leading-relaxed">
-                          {improvedAreas && improvedAreas.length > 0
-                            ? `지난 평가 대비 ${improvedAreas.join(', ')} 영역 점수가 향상되었습니다.`
-                            : expertOpinion.strengths.length > 0
-                              ? `${expertOpinion.strengths.join(', ')} 영역에서 이미 안정적인 실력을 보이고 있습니다.`
-                              : '다음 평가부터 이전 회차와 비교한 성장 포인트를 확인할 수 있어요.'}
-                        </p>
-                      </div>
-
-                      {/* Potential Score Visualization */}
-                      <div className="bg-white/80 p-5 rounded-2xl border border-gray-100">
-                        <div className="flex justify-between items-end mb-2">
-                          <span className="text-xs font-bold text-gray-400">잠재력 예측 (Potential Score)</span>
-                          <span className="text-sm font-black text-primary">훈련 시 예상 {expertOpinion.potentialScore}점</span>
-                        </div>
-                        <div className="h-4 bg-gray-100 rounded-full overflow-hidden relative">
-                          {/* 현재 점수 */}
-                          <div
-                            className="absolute h-full bg-navy z-10 rounded-full transition-all duration-1000"
-                            style={{ width: `${expertOpinion.totalScore}%` }}
-                          />
-                          {/* 잠재 점수 (흐릿하게) */}
-                          <div
-                            className="absolute h-full bg-primary/30 z-0 rounded-full transition-all duration-1000"
-                            style={{ width: `${expertOpinion.potentialScore}%` }}
-                          />
-                        </div>
-                        <p className="text-[10px] text-gray-400 mt-2 text-right">
-                          * 오답 노트 학습 및 4주 집중 훈련 시 도달 가능한 예측 점수입니다.
-                        </p>
+                        <p className="text-sm text-gray-400 font-bold mb-2">교사가 확인한 글쓰기 피드백</p>
+                        {monthlyWritings.filter(w => w.status === 'TEACHER_CONFIRMED' && w.teacherComment).length > 0 ? (
+                          <ul className="space-y-3 text-navy text-sm leading-relaxed">
+                            {monthlyWritings.filter(w => w.status === 'TEACHER_CONFIRMED' && w.teacherComment).slice(0, 3).map(w => (
+                              <li key={w.id}><strong>{w.title}</strong><p className="whitespace-pre-wrap">{w.teacherComment}</p></li>
+                            ))}
+                          </ul>
+                        ) : <p className="text-navy text-sm">교사가 확인한 글쓰기 피드백이 아직 없습니다. 선택형 읽기 평가로 글쓰기의 변화를 판단하지 않습니다.</p>}
                       </div>
 
                       {/* 3. 가정에서 도와줄 한 가지 */}
+                      </>}
                       <div className="bg-white rounded-2xl p-6 border border-gray-100">
                         <p className="text-sm text-gray-400 font-bold mb-2 flex items-center gap-2">
                           <span className="material-symbols-outlined text-yellow-500">home</span>
@@ -659,11 +439,11 @@ const ReportView: React.FC<ReportViewProps> = ({ user, onLogout, onStartTest, on
                 )}
 
                 {/* 4·5. 추천 도서 & 다음 달 목표 (Prescription) */}
-                {user?.testResult?.prescription && (
+                {isTeacherView && user?.testResult?.prescription && (
                   <div ref={bookSectionRef} className="mt-12 pt-12 border-t border-gray-100">
                     <h4 className="text-xl font-black text-navy mb-6 flex items-center gap-3">
                       <span className="material-symbols-outlined text-green-500 text-3xl">medication</span>
-                      AI 맞춤 처방전
+                      과거 AI 추천 초안 · 교사 검토 필요
                     </h4>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -717,7 +497,7 @@ const ReportView: React.FC<ReportViewProps> = ({ user, onLogout, onStartTest, on
                     <div className="flex items-center justify-between mb-6">
                       <h4 className="text-xl font-black text-navy flex items-center gap-3">
                         <span className="material-symbols-outlined text-red-400 text-3xl">rate_review</span>
-                        {retryMode ? '다시 풀기' : '오답 해설'} ({wrongAnswers.length}문항)
+                        {retryMode ? '다시 풀기' : '오답·미응답 해설'} ({wrongAnswers.length}문항)
                       </h4>
                       <div className="flex items-center gap-2">
                         {retryMode && (
@@ -753,7 +533,7 @@ const ReportView: React.FC<ReportViewProps> = ({ user, onLogout, onStartTest, on
                         </p>
                         <p className="text-sm text-gray-500 mt-1">
                           {retryCorrectCount === wrongAnswers.length
-                            ? '완벽합니다. 이 역량들이 확실히 성장했네요.'
+                            ? '이번 복습에서 모든 문제에 정답을 골랐습니다.'
                             : '아래에서 틀린 문항의 해설을 확인하고 다시 도전해 보세요.'}
                         </p>
                         {retryCorrectCount < wrongAnswers.length && (
@@ -860,6 +640,7 @@ const ReportView: React.FC<ReportViewProps> = ({ user, onLogout, onStartTest, on
                               <div className="flex-1 min-w-0">
                                 <div className="flex items-center gap-2 mb-1">
                                   <span className="text-xs text-red-400 font-bold">{wrong.category}</span>
+                                  {wrong.userAnswer === 0 && <span className="text-xs font-bold text-gray-500">미응답</span>}
                                   {'passageTitle' in wrong && (
                                     <span className="text-xs text-gray-400 font-medium">
                                       · {(wrong as any).passageTitle}
@@ -917,29 +698,12 @@ const ReportView: React.FC<ReportViewProps> = ({ user, onLogout, onStartTest, on
                     </div>
                   </div>
                 )}
-              </div>
+                </div>
+              </details>
 
               {/* Call to Action */}
               <div className="flex flex-col gap-8">
-                <div className="bg-secondary p-12 rounded-[3.5rem] text-white shadow-xl shadow-secondary/20 flex flex-col justify-center flex-1">
-                  <p className="text-white/50 text-[11px] font-black tracking-[0.3em] uppercase mb-4">Guidance Solution</p>
-                  <h4 className="text-3xl font-black mb-6 leading-tight">정밀 대면 상담<br />신청하기</h4>
-                  <p className="text-white/80 font-medium mb-10 text-lg leading-relaxed">
-                    {gradeSegment
-                      ? `"${gradeSegment.concern}" 고민, 진단 결과를 바탕으로 ${gradeSegment.product} 방향의 맞춤 커리큘럼을 제안해 드립니다.`
-                      : '진단 결과를 바탕으로 학생에게 딱 맞는 초정밀 맞춤형 커리큘럼을 제안해 드립니다.'}
-                  </p>
-                  <button
-                    onClick={handleRequestConsultation}
-                    disabled={consultState === 'submitting' || consultState === 'submitted'}
-                    className="bg-white text-secondary font-black py-5 rounded-2xl text-xl shadow-lg hover:scale-[1.02] transition-all disabled:opacity-70 disabled:hover:scale-100"
-                  >
-                    {consultState === 'submitting' ? '신청 중...'
-                      : consultState === 'submitted' ? '신청 완료! 곧 연락드릴게요'
-                        : consultState === 'error' ? '오류가 발생했어요, 다시 시도'
-                          : '지금 신청하기'}
-                  </button>
-                </div>
+                {!isTeacherView && user?.role === 'STUDENT' && <div key={user.uid}><ConsultationPanel user={user} /></div>}
 
                 <div className="bg-white p-10 rounded-[3rem] border border-gray-100 shadow-sm text-center">
                   <img
@@ -956,13 +720,13 @@ const ReportView: React.FC<ReportViewProps> = ({ user, onLogout, onStartTest, on
         )}
       </main>
 
-      {/* Mobile Navigation */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white/95 backdrop-blur-xl border-t border-gray-100 px-10 pb-10 pt-5 flex justify-between items-center z-50 rounded-t-[3rem] shadow-[0_-10px_40px_rgba(0,0,0,0.05)]">
-        <span className="material-symbols-outlined text-primary text-3xl font-black">dashboard</span>
-        <span className="material-symbols-outlined text-gray-300 text-3xl">auto_stories</span>
-        <span className="material-symbols-outlined text-gray-300 text-3xl">edit_square</span>
-        <span className="material-symbols-outlined text-gray-300 text-3xl">person</span>
-      </nav>
+      {!isTeacherView && <nav aria-label="모바일 메뉴" className="md:hidden flex flex-wrap justify-center gap-3 p-5 border-t bg-white">
+        <button onClick={onStartTest} className="font-bold text-primary">읽기 평가</button>
+        {onOpenLearning && user?.consentScope !== 'DIAGNOSTIC_V1' && <button onClick={onOpenLearning} className="font-bold text-navy">{showLearningRecords ? '평가 결과' : '기존 학습 기록'}</button>}
+        {showLearningRecords && onOpenWriting && <button onClick={onOpenWriting} className="font-bold text-navy">글쓰기 노트</button>}
+        {showLearningRecords && onOpenReading && <button onClick={() => onOpenReading()} className="font-bold text-navy">독서 기록장</button>}
+        <button onClick={onLogout} className="font-bold text-gray-500">로그아웃</button>
+      </nav>}
     </div>
   );
 };

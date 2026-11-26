@@ -62,7 +62,7 @@ const ReadingLogView: React.FC<ReadingLogViewProps> = ({ user, onBack }) => {
             id: crypto.randomUUID(),
             studentUid: user.uid,
             studentName: user.name,
-            academyId: user.academyId || 'UNASSIGNED',
+            academyId: user.academyId || '',
             bookTitle: bookTitle.trim(),
             author: author.trim() || undefined,
             finishedAt,

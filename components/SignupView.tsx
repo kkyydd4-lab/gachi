@@ -3,6 +3,7 @@ import React, { useState } from 'react';
 import { UserAccount } from '../types';
 import { AuthService, AcademyService } from '../services/api';
 import { getGradeSegment } from '../data/gradeSegments';
+import { normalizeAcademyCode } from '../utils/accessControl';
 
 interface SignupViewProps {
   onBack: () => void;
@@ -18,7 +19,7 @@ const SignupView: React.FC<SignupViewProps> = ({ onBack }) => {
     grade: '',
     phone: '',
     parentPhone: '',
-    role: 'STUDENT',
+    role: 'TEACHER',
     academyId: ''
   });
   const [error, setError] = useState('');
@@ -115,18 +116,16 @@ const SignupView: React.FC<SignupViewProps> = ({ onBack }) => {
         const academy = await AcademyService.validateAcademyCode(formData.academyId);
         if (academy) {
           finalAcademyId = academy.id;
-        } else if (formData.role === 'TEACHER') {
-          setError('학원 코드가 유효하지 않습니다.');
-          setIsSubmitting(false);
-          return;
         } else {
-          finalAcademyId = ''; // 학생: 잘못된 코드는 미배정으로 (1단계에서 이미 검증되므로 방어적 처리)
+          setError('학원 코드가 유효하지 않습니다.');
+          return;
         }
       }
 
       const newUser: UserAccount = {
         ...formData,
         academyId: finalAcademyId, // 실제 ID로 저장
+        academyJoinCode: normalizeAcademyCode(formData.academyId),
         role: formData.role as 'STUDENT' | 'TEACHER' | 'ADMIN', // 타입 단언
         signupDate: new Date().toISOString(),
         consentAgreedAt: new Date().toISOString(), // 개인정보·AI 처리 동의 시각 기록
@@ -135,7 +134,7 @@ const SignupView: React.FC<SignupViewProps> = ({ onBack }) => {
       const success = await AuthService.signup(newUser);
 
       if (success) {
-        alert('회원가입이 완료되었습니다! 로그인해주세요.');
+        alert(formData.role === 'TEACHER' ? '교사 가입 요청이 접수되었습니다. 본부에서 소속과 권한을 승인한 뒤 이용할 수 있습니다.' : '회원가입이 완료되었습니다! 로그인해주세요.');
         onBack();
       } else {
         setError('이미 존재하는 아이디입니다.');
@@ -163,7 +162,7 @@ const SignupView: React.FC<SignupViewProps> = ({ onBack }) => {
           <span className="material-symbols-outlined">arrow_back_ios</span>
         </div>
         <h2 className="text-[#111418] text-lg font-bold flex-1 text-center pr-12">
-          {step === 1 ? '정보 입력' : '계정 생성'}
+          {step === 1 ? '교사 가입 요청' : '교사 계정 생성'}
         </h2>
       </div>
 
@@ -195,13 +194,6 @@ const SignupView: React.FC<SignupViewProps> = ({ onBack }) => {
             <p className="text-[#111418] text-sm font-bold pb-2">회원 유형</p>
             <div className="flex gap-2 p-1 bg-gray-100 rounded-xl">
               <button
-                onClick={() => handleRoleChange('STUDENT')}
-                className={`flex-1 py-3 rounded-lg text-sm font-bold transition-all ${formData.role === 'STUDENT' ? 'bg-white text-primary shadow-sm' : 'text-gray-400'
-                  }`}
-              >
-                학생
-              </button>
-              <button
                 onClick={() => handleRoleChange('TEACHER')}
                 className={`flex-1 py-3 rounded-lg text-sm font-bold transition-all ${formData.role === 'TEACHER' ? 'bg-white text-primary shadow-sm' : 'text-gray-400'
                   }`}
@@ -209,6 +201,7 @@ const SignupView: React.FC<SignupViewProps> = ({ onBack }) => {
                 선생님
               </button>
             </div>
+            {formData.role === 'TEACHER' && <p className="text-sm text-gray-500 mt-3">교사 가입은 본부 승인 후 이용할 수 있습니다. 가입 코드는 희망 지점 확인에만 사용됩니다.</p>}
           </div>
 
           <div className="flex flex-col">

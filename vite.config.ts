@@ -8,6 +8,29 @@ function devApiPlugin(env: Record<string, string>): Plugin {
   return {
     name: 'dev-api-gemini',
     configureServer(server) {
+      // 이름에 VITE_를 붙이지 않는 서버 전용 설정만 Node 프로세스에 전달한다.
+      for (const key of ['FIREBASE_SERVICE_ACCOUNT_JSON', 'FIREBASE_PROJECT_ID', 'GOOGLE_APPLICATION_CREDENTIALS']) {
+        if (env[key] && !process.env[key]) process.env[key] = env[key];
+      }
+      for (const endpoint of ['assessment', 'consultation', 'short-response', 'assessment-authoring'] as const) server.middlewares.use(`/api/${endpoint}`, async (req, res) => {
+        try {
+          const chunks: Buffer[] = [];
+          let size = 0;
+          for await (const chunk of req) {
+            size += chunk.length;
+            if (size > (endpoint === 'assessment-authoring' ? 800000 : 64 * 1024)) { res.statusCode = 413; res.end(JSON.stringify({ error: '평가 요청이 너무 큽니다.' })); return; }
+            chunks.push(chunk as Buffer);
+          }
+          const { default: handle } = endpoint === 'assessment' ? await import('./api/assessment') : endpoint === 'consultation' ? await import('./api/consultation') : endpoint === 'short-response' ? await import('./api/short-response') : await import('./api/assessment-authoring');
+          let code = 200;
+          const adapter = {
+            setHeader: (name: string, value: string) => res.setHeader(name, value),
+            status: (value: number) => { code = value; return adapter; },
+            json: (body: unknown) => { res.statusCode = code; res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(body)); },
+          };
+          await handle({ method: req.method, headers: req.headers, body: JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') } as any, adapter as any);
+        } catch { res.statusCode = 400; res.end(JSON.stringify({ error: '평가 요청을 확인해주세요.' })); }
+      });
       // ai SDK가 읽는 인증 환경변수를 .env에서 전달
       // `vercel env pull`은 민감 변수를 "[SENSITIVE]" 같은 자리표시자로 내려주는데,
       // 이 가짜 값을 그대로 넘기면 정상 OIDC 인증을 덮어써서 게이트웨이 호출이 전부 실패한다.
@@ -36,6 +59,14 @@ function devApiPlugin(env: Record<string, string>): Plugin {
             res.statusCode = 401;
             res.setHeader('Content-Type', 'application/json');
             res.end(JSON.stringify({ error: '로그인이 필요합니다.' }));
+            return;
+          }
+          const { checkAccountAccess } = await import('./api/_lib/checkAccountAccess');
+          const access = await checkAccountAccess(authed.uid, req.headers.authorization as string | undefined, projectId);
+          if (access !== 'ALLOWED') {
+            res.statusCode = access === 'DENIED' ? 403 : 503;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ error: access === 'DENIED' ? '계정 이용 권한이 없습니다. 교사는 본부 승인 후 이용해주세요.' : '이용 권한을 확인하지 못했습니다. 잠시 후 다시 시도해주세요.' }));
             return;
           }
 

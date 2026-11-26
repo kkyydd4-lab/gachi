@@ -5,6 +5,7 @@ import { generateContent } from '../services/gemini';
 import { getGradeSegment } from '../data/gradeSegments';
 import ReportView from './ReportView'; // 상담 모드에서 재사용
 import DirectorOpsTab from './DirectorOpsTab';
+import ShortResponseReviewQueue from './report/ShortResponseReviewQueue';
 
 interface TeacherDashboardProps {
     user: UserAccount;
@@ -17,11 +18,14 @@ import { AuthService } from '../services/api';
 const MANUAL_CATEGORIES: ManualCategory[] = ['신규 상담 대응', '학부모 불만 대응', '모집·홍보', '재등록 관리', '교사 관리', '지점 운영'];
 
 const TeacherDashboard: React.FC<TeacherDashboardProps> = ({ user, onLogout }) => {
-    const [activeTab, setActiveTab] = useState<'briefing' | 'students' | 'consultation' | 'manuals' | 'marketing' | 'director' | 'writings'>('briefing');
+    const [activeTab, setActiveTab] = useState<'briefing' | 'students' | 'consultation' | 'manuals' | 'marketing' | 'director' | 'writings' | 'shortResponses'>('briefing');
     const [selectedStudent, setSelectedStudent] = useState<UserAccount | null>(null);
     const [students, setStudents] = useState<UserAccount[]>([]);
     const [isLoading, setIsLoading] = useState(true);
     const [pendingRequests, setPendingRequests] = useState<ConsultationRequest[]>([]);
+    const [contactRequest, setContactRequest] = useState<ConsultationRequest | null>(null);
+    const [requestsError, setRequestsError] = useState(false);
+    const [requestsReload, setRequestsReload] = useState(0);
     const [studentsReloadKey, setStudentsReloadKey] = useState(0);
     const [manuals, setManuals] = useState<OperationManual[]>([]);
     const [openManualId, setOpenManualId] = useState<string | null>(null);
@@ -55,7 +59,7 @@ const TeacherDashboard: React.FC<TeacherDashboardProps> = ({ user, onLogout }) =
         const ok = await WritingService.confirm(selectedWriting.id, writingComment.trim(), user.name);
         setIsConfirmingWriting(false);
         if (!ok) { alert('저장에 실패했습니다. 잠시 후 다시 시도해주세요.'); return; }
-        const updated: Writing = { ...selectedWriting, teacherComment: writingComment.trim(), confirmedBy: user.name, confirmedAt: new Date().toISOString(), status: 'TEACHER_CONFIRMED' };
+        const updated: Writing = { ...selectedWriting, teacherComment: writingComment.trim(), confirmedBy: user.name, confirmedByUid: user.uid, confirmedAt: new Date().toISOString(), status: 'TEACHER_CONFIRMED', confirmationVerified: true };
         setWritings(prev => prev.map(w => (w.id === updated.id ? updated : w)));
         setSelectedWriting(null);
         setWritingComment('');
@@ -124,6 +128,7 @@ ${formatGuide}
     };
 
     const generateConsultScript = async (student: UserAccount) => {
+        if (student.consentScope === 'DIAGNOSTIC_V1') return;
         if (isGeneratingScript) return;
         setIsGeneratingScript(true);
         setScriptError('');
@@ -131,9 +136,9 @@ ${formatGuide}
             const result = student.testResult;
             const segment = getGradeSegment(student.grade || '');
             const competencyLines = result
-                ? result.competencies.filter(c => c.total > 0).map(c => `- ${c.label}: ${c.score}점 (평균 ${c.average}점)`).join('\n')
+                ? result.competencies.filter(c => c.total > 0).map(c => `- ${c.label}: ${c.correct}/${c.total}문항 정답${c.answered !== undefined ? `, 미응답 ${c.total - c.answered}문항` : ', 과거 기록의 미응답 수는 확인 불가'}`).join('\n')
                 : '진단 결과 없음';
-            const careZones = result ? result.competencies.filter(c => c.total > 0 && c.score < 60).map(c => c.label).join(', ') : '';
+            const careZones = result ? result.competencies.filter(c => c.total > 0 && c.correct < c.total).map(c => c.label).join(', ') : '';
 
             const prompt = `당신은 초중등 문해력 전문 학원의 베테랑 상담 실장입니다. 아래 학생의 진단 데이터를 바탕으로 학부모 상담 스크립트를 작성해주세요.
 
@@ -143,15 +148,15 @@ ${formatGuide}
 ${segment ? `- 이 시기 학부모의 대표적 고민: ${segment.concern}\n- 권장 과정: ${segment.product}` : ''}
 
 [진단 결과]
-${result ? `- 총점: ${result.totalScore}점 / 레벨: ${result.level}` : '- 아직 진단 미응시'}
+${result ? '- 아래는 이번에 출제된 문항의 응답 결과이며 학년 수준·순위의 근거가 아닙니다.' : '- 아직 진단 미응시'}
 ${competencyLines}
-${careZones ? `- 집중 케어 필요 영역: ${careZones}` : ''}
+${careZones ? `- 오답 또는 미응답의 이유를 확인할 영역: ${careZones}` : ''}
 ${result?.teacherNote ? `- 선생님 관찰 노트: ${result.teacherNote}` : ''}
 
 [작성 지침]
 1. "말하기"보다 "듣기" 우선: 스크립트 첫 부분은 학부모의 고민을 끌어내는 질문 2~3개로 시작할 것 (예: "혹시 책은 읽는데 글쓰기를 어려워하지 않나요?")
-2. 진단 데이터를 근거로 강점 1가지를 먼저 인정한 뒤, 보완점을 부드럽게 전달
-3. 보완점은 "문제"가 아니라 "지금 훈련하면 가장 빨리 크는 영역"으로 표현
+2. 실제 문항 수와 정답 수를 설명하고 미출제 영역·글쓰기 능력·습관을 추정하지 말 것
+3. 약점 유형·또래 평균·등수·향상 속도·기간별 예상 점수를 만들어내지 말 것. 오답의 이유는 학생에게 물어 확인하도록 제안
 4. 마지막에 다음 달 학습 방향과 재등록/과정 안내로 자연스럽게 연결
 5. 전체 500자 내외, 존댓말, 실제로 소리 내어 읽을 수 있는 구어체
 
@@ -192,16 +197,14 @@ ${result?.teacherNote ? `- 선생님 관찰 노트: ${result.teacherNote}` : ''}
     }, [user.academyId, user.role, studentsReloadKey]);
 
     useEffect(() => {
-        const loadRequests = async () => {
-            if (!user.academyId) return;
-            const requests = await ConsultationService.getPendingRequests(user.academyId);
-            setPendingRequests(requests);
-        };
-
-        if (user.role === 'TEACHER') {
-            loadRequests();
-        }
-    }, [user.academyId, user.role]);
+        setPendingRequests([]); setContactRequest(null); setRequestsError(false);
+        if (user.role !== 'TEACHER' || !user.academyId) return;
+        return ConsultationService.watchPendingRequests(user.academyId, requests => {
+            const visible = requests.filter(r => !r.assignedTeacherUid || r.assignedTeacherUid === user.uid || user.isAcademyAdmin);
+            setPendingRequests(visible); setRequestsError(false);
+            setContactRequest(previous => previous ? visible.find(r => r.id === previous.id) || null : null);
+        }, () => { setPendingRequests([]); setContactRequest(null); setRequestsError(true); });
+    }, [user.academyId, user.role, user.uid, user.isAcademyAdmin, requestsReload]);
 
     useEffect(() => {
         const loadManuals = async () => {
@@ -228,6 +231,7 @@ ${result?.teacherNote ? `- 선생님 관찰 노트: ${result.teacherNote}` : ''}
 
     // 상담 시작: 요청은 대기 목록에 그대로 두고 상담 모드만 연다 (완료 처리는 별도 버튼)
     const openConsultationFromRequest = (req: ConsultationRequest) => {
+        if (req.contactPhone) { setContactRequest(req); return; }
         const student = students.find(s => s.uid === req.studentUid);
         if (!student) {
             alert(`${req.studentName} 학생을 담당 목록에서 찾을 수 없습니다.\n학생의 소속 학원이 아직 지정되지 않았을 수 있으니 본사에 확인해주세요.`);
@@ -241,6 +245,7 @@ ${result?.teacherNote ? `- 선생님 관찰 노트: ${result.teacherNote}` : ''}
         const ok = await ConsultationService.markResolved(req.id);
         if (ok) {
             setPendingRequests(prev => prev.filter(r => r.id !== req.id));
+            setContactRequest(null);
         } else {
             alert('완료 처리에 실패했습니다. 잠시 후 다시 시도해주세요.');
         }
@@ -249,7 +254,7 @@ ${result?.teacherNote ? `- 선생님 관찰 노트: ${result.teacherNote}` : ''}
     // Care Zone 계산 (실제 평가된 역량 중 60점 미만 — 0문항 미평가 역량은 제외)
     const getCareZones = (result?: TestResult) => {
         if (!result) return [];
-        return result.competencies.filter(c => c.total > 0 && c.score < 60).map(c => c.label);
+        return result.competencies.filter(c => c.total > 0 && c.correct < c.total).map(c => c.label);
     };
 
     const activeCareStudents = students.filter(s => getCareZones(s.testResult).length > 0);
@@ -260,16 +265,8 @@ ${result?.teacherNote ? `- 선생님 관찰 노트: ${result.teacherNote}` : ''}
         ? Math.round(studentsWithResults.reduce((sum, s) => sum + (s.testResult?.totalScore || 0), 0) / studentsWithResults.length)
         : 0;
 
-    // 레벨업 학생 찾기 (이전 테스트 대비 레벨 상승)
-    const levelUpStudents = students.filter(s => {
-        if (!s.testHistory || s.testHistory.length < 2) return false;
-        const prev = s.testHistory[s.testHistory.length - 2];
-        const curr = s.testHistory[s.testHistory.length - 1];
-        // Level 문자열에서 숫자 추출 비교
-        const prevLevelNum = parseInt(prev?.level?.replace(/\D/g, '') || '0');
-        const currLevelNum = parseInt(curr?.level?.replace(/\D/g, '') || '0');
-        return currLevelNum > prevLevelNum;
-    });
+    // 학생의 직접 관찰 기록이 있는 경우만 확인 완료로 집계한다.
+    const notedStudents = students.filter(s => s.testResult?.teacherNote?.trim());
 
     // 상담 모드 진입
     const openConsultation = (student: UserAccount) => {
@@ -307,14 +304,14 @@ ${result?.teacherNote ? `- 선생님 관찰 노트: ${result.teacherNote}` : ''}
                             </h4>
                             <button
                                 onClick={() => generateConsultScript(selectedStudent)}
-                                disabled={isGeneratingScript}
+                                disabled={selectedStudent.consentScope === 'DIAGNOSTIC_V1' || isGeneratingScript}
                                 className="px-4 py-2 bg-indigo-600 text-white rounded-xl text-sm font-bold hover:bg-indigo-700 transition-colors disabled:opacity-50 flex items-center gap-1.5"
                             >
                                 {isGeneratingScript && <span className="material-symbols-outlined animate-spin text-sm">refresh</span>}
                                 {isGeneratingScript ? '생성 중...' : consultScript ? '다시 생성' : '스크립트 생성'}
                             </button>
                         </div>
-                        <p className="text-xs text-gray-400 mb-3">진단 결과와 학년 특성을 반영해 상담 도입 질문부터 재등록 안내까지 초안을 만들어 드립니다.</p>
+                        <p className="text-xs text-gray-400 mb-3">{selectedStudent.consentScope === 'DIAGNOSTIC_V1' ? '이 계정은 읽기 평가에만 동의했습니다. 실제 응답을 바탕으로 직접 상담해주세요.' : '진단 결과와 학년 특성을 반영해 상담 도입 질문부터 재등록 안내까지 초안을 만들어 드립니다.'}</p>
                         {scriptError && <p className="text-sm text-red-500 font-bold">{scriptError}</p>}
                         {consultScript && (
                             <div className="bg-white rounded-2xl p-5 border border-indigo-100">
@@ -378,6 +375,7 @@ ${result?.teacherNote ? `- 선생님 관찰 노트: ${result.teacherNote}` : ''}
                         <span className="material-symbols-outlined">groups</span>
                         학생 관리
                     </button>
+                    <button onClick={() => setActiveTab('shortResponses')} className={`w-full text-left px-4 py-3 rounded-xl font-bold ${activeTab === 'shortResponses' ? 'bg-primary text-white' : 'text-gray-400 hover:bg-gray-50'}`}>서술형 확인</button>
                     <button
                         onClick={() => setActiveTab('writings')}
                         className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-colors font-bold ${activeTab === 'writings' ? 'bg-primary text-white shadow-lg shadow-primary/30' : 'text-gray-400 hover:bg-gray-50'}`}
@@ -445,38 +443,52 @@ ${result?.teacherNote ? `- 선생님 관찰 노트: ${result.teacherNote}` : ''}
                         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                             <div className="bg-white p-6 rounded-3xl border border-gray-100 shadow-sm relative overflow-hidden group hover:-translate-y-1 transition-transform">
                                 <div className="absolute right-0 top-0 w-24 h-24 bg-red-50 rounded-bl-full -mr-4 -mt-4 z-0"></div>
-                                <h3 className="text-gray-400 text-sm font-bold mb-2 relative z-10">집중 케어 필요</h3>
+                                <h3 className="text-gray-400 text-sm font-bold mb-2 relative z-10">풀이 확인 대상</h3>
                                 <div className="flex items-end gap-2 relative z-10">
                                     <span className="text-4xl font-black text-red-500">{activeCareStudents.length}</span>
                                     <span className="text-lg font-bold text-navy mb-1">명</span>
                                 </div>
-                                <p className="text-xs text-gray-400 mt-2 relative z-10">지난주 대비 +1명 증가 ⚠️</p>
+                                <p className="text-xs text-gray-400 mt-2 relative z-10">오답 또는 미응답이 있는 학생</p>
                             </div>
                             <div className="bg-white p-6 rounded-3xl border border-gray-100 shadow-sm relative overflow-hidden group hover:-translate-y-1 transition-transform">
                                 <div className="absolute right-0 top-0 w-24 h-24 bg-green-50 rounded-bl-full -mr-4 -mt-4 z-0"></div>
-                                <h3 className="text-gray-400 text-sm font-bold mb-2 relative z-10">레벨 업!</h3>
+                                <h3 className="text-gray-400 text-sm font-bold mb-2 relative z-10">교사 관찰 기록</h3>
                                 <div className="flex items-end gap-2 relative z-10">
-                                    <span className="text-4xl font-black text-green-500">{levelUpStudents.length}</span>
+                                    <span className="text-4xl font-black text-green-500">{notedStudents.length}</span>
                                     <span className="text-lg font-bold text-navy mb-1">명</span>
                                 </div>
                                 <p className="text-xs text-gray-400 mt-2 relative z-10">
-                                    {levelUpStudents.length > 0 ? levelUpStudents.map(s => s.name).join(', ') : '아직 없음'}
+                                    {notedStudents.length > 0 ? notedStudents.map(s => s.name).join(', ') : '아직 없음'}
                                 </p>
                             </div>
                             <div className="bg-white p-6 rounded-3xl border border-gray-100 shadow-sm relative overflow-hidden group hover:-translate-y-1 transition-transform">
                                 <div className="absolute right-0 top-0 w-24 h-24 bg-blue-50 rounded-bl-full -mr-4 -mt-4 z-0"></div>
-                                <h3 className="text-gray-400 text-sm font-bold mb-2 relative z-10">평균 성취도</h3>
+                                <h3 className="text-gray-400 text-sm font-bold mb-2 relative z-10">최근 결과 정답률 평균</h3>
                                 <div className="flex items-end gap-2 relative z-10">
                                     <span className="text-4xl font-black text-navy">{averageScore}</span>
                                     <span className="text-lg font-bold text-navy mb-1">점</span>
                                 </div>
                                 <p className="text-xs text-gray-400 mt-2 relative z-10">
-                                    {studentsWithResults.length}명 기준 평균
+                                    {studentsWithResults.length}명 · 서로 다른 문항의 결과이며 수준 비교용이 아닙니다
                                 </p>
                             </div>
                         </div>
 
                         {/* 학부모 상담 신청 (ReportView "지금 신청하기" 버튼에서 발생) */}
+                        {requestsError && <p role="alert" className="text-red-600">상담 목록을 확인하지 못했습니다.
+                            <button onClick={() => setRequestsReload(v => v + 1)} className="ml-3 underline">다시 확인</button>
+                        </p>}
+                        {contactRequest && <section aria-label="상담 접수 상세" className="bg-white rounded-3xl p-8 border border-secondary/20 space-y-3">
+                            <h3 className="text-lg font-black text-navy">{contactRequest.studentName} 학생 상담</h3>
+                            <p className="text-navy">{contactRequest.grade} · 보호자 연락처: {contactRequest.contactPhone}</p>
+                            <p className="text-sm text-gray-500">담당 교사: {contactRequest.assignedTeacherName || user.name}</p>
+                            {contactRequest.message && <p className="text-navy whitespace-pre-wrap">{contactRequest.message}</p>}
+                            <p className="text-sm text-gray-500">보호자가 궁금해하는 점을 듣고, 읽기 평가 결과와 평소 읽기 경험을 함께 살펴보세요.</p>
+                            <div className="flex gap-3">
+                                <button onClick={() => setContactRequest(null)} className="font-bold text-gray-500">닫기</button>
+                                <button onClick={() => void resolveConsultationRequest(contactRequest)} className="font-bold text-primary">상담 완료 처리</button>
+                            </div>
+                        </section>}
                         {pendingRequests.length > 0 && (
                             <div className="bg-white rounded-3xl p-8 border border-gray-100 shadow-sm">
                                 <h3 className="text-lg font-black text-navy mb-6 flex items-center gap-2">
@@ -537,7 +549,7 @@ ${result?.teacherNote ? `- 선생님 관찰 노트: ${result.teacherNote}` : ''}
                         <div className="bg-white rounded-3xl p-8 border border-gray-100 shadow-sm">
                             <h3 className="text-lg font-black text-navy mb-6 flex items-center gap-2">
                                 <span className="material-symbols-outlined text-red-500">emergency_home</span>
-                                집중 케어 액션 플랜 ({activeCareStudents.length})
+                                풀이 확인 목록 ({activeCareStudents.length})
                             </h3>
 
                             <div className="space-y-4">
@@ -592,9 +604,9 @@ ${result?.teacherNote ? `- 선생님 관찰 노트: ${result.teacherNote}` : ''}
                                 <thead className="bg-gray-50 border-b border-gray-100">
                                     <tr>
                                         <th className="px-6 py-4 text-left text-xs font-bold text-gray-400 uppercase tracking-wider">이름/학교</th>
-                                        <th className="px-6 py-4 text-left text-xs font-bold text-gray-400 uppercase tracking-wider">최근 레벨</th>
+                                        <th className="px-6 py-4 text-left text-xs font-bold text-gray-400 uppercase tracking-wider">평가 상태</th>
                                         <th className="px-6 py-4 text-left text-xs font-bold text-gray-400 uppercase tracking-wider">점수</th>
-                                        <th className="px-6 py-4 text-left text-xs font-bold text-gray-400 uppercase tracking-wider">케어 포인트</th>
+                                        <th className="px-6 py-4 text-left text-xs font-bold text-gray-400 uppercase tracking-wider">확인할 영역</th>
                                         <th className="px-6 py-4 text-right text-xs font-bold text-gray-400 uppercase tracking-wider">관리</th>
                                     </tr>
                                 </thead>
@@ -614,7 +626,7 @@ ${result?.teacherNote ? `- 선생님 관찰 노트: ${result.teacherNote}` : ''}
                                             </td>
                                             <td className="px-6 py-4">
                                                 <span className="bg-primary/10 text-primary px-3 py-1 rounded-lg text-sm font-black inline-block">
-                                                    {student.testResult?.level || 'Level 1'}
+                                                    {student.testResult ? '응답 채점 완료' : '미응시'}
                                                 </span>
                                             </td>
                                             <td className="px-6 py-4">
@@ -758,6 +770,7 @@ ${result?.teacherNote ? `- 선생님 관찰 노트: ${result.teacherNote}` : ''}
                         )}
                     </div>
                 )}
+                {activeTab === 'shortResponses' && <div key={user.uid}><ShortResponseReviewQueue /></div>}
                 {activeTab === 'writings' && (
                     <div className="max-w-4xl mx-auto space-y-6">
                         <header className="mb-2">

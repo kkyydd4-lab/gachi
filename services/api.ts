@@ -1,6 +1,11 @@
 // Firebase 기반 API 서비스
-import { UserAccount, Asset, AdminConfig, GradeGroupType, TestSession, Academy, GradeCurriculumConfig, LearningSession, LearningSessionStatus, ConsultationRequest, OperationManual, TeacherQualityCheck, Writing, WritingAiReview, ReadingLog } from '../types';
+import { UserAccount, Asset, AdminConfig, GradeGroupType, TestSession, Academy, GradeCurriculumConfig, LearningSession, LearningSessionStatus, ConsultationRequest, OperationManual, TeacherQualityCheck, Writing, WritingAiReview, WritingConfirmation, ReadingLog } from '../types';
 import { auth, db } from './firebase';
+import { ConsultationApi } from './consultations';
+import { withoutUndefined } from '../utils/firestoreData';
+import { applyAssessmentResults } from '../utils/assessmentResults';
+import { isApproved } from '../utils/assessmentDelivery';
+import { applyTeacherApproval, applyWritingConfirmation, buildSignupProfile, normalizeAcademyCode, isValidAcademyCode } from '../utils/accessControl';
 import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
@@ -18,7 +23,11 @@ import {
   updateDoc,
   deleteDoc,
   query,
-  where
+  where,
+  runTransaction,
+  serverTimestamp,
+  writeBatch,
+  onSnapshot
 } from 'firebase/firestore';
 
 // --- 컬렉션 참조 ---
@@ -30,6 +39,11 @@ const CURRICULUM_COLLECTION = 'curriculum_configs';
 const SESSIONS_COLLECTION = 'test_sessions';
 const ACADEMIES_COLLECTION = 'academies';
 const LEARNING_SESSIONS_COLLECTION = 'learning_sessions';
+const TEACHER_APPROVALS_COLLECTION = 'teacher_approvals';
+const ACADEMY_JOIN_CODES_COLLECTION = 'academy_join_codes';
+const WRITING_CONFIRMATIONS_COLLECTION = 'writing_confirmations';
+const ASSESSMENT_RESULTS_COLLECTION = 'assessment_results';
+let signupInProgress = false;
 
 // --- 헬퍼 함수 ---
 // 이메일 형식으로 변환 (Firebase Auth는 이메일 형식 필요)
@@ -40,6 +54,7 @@ const toEmail = (userId: string): string => {
 
 // --- Auth Service (회원 관리) ---
 export const AuthService = {
+  isSignupInProgress: () => signupInProgress,
   // 현재 로그인된 사용자 가져오기
   getCurrentUser(): FirebaseUser | null {
     return auth.currentUser;
@@ -64,13 +79,8 @@ export const AuthService = {
       const userCredential = await signInWithEmailAndPassword(auth, email, password);
 
       // Firestore에서 사용자 프로필 가져오기
-      const userDoc = await getDoc(doc(db, USERS_COLLECTION, userCredential.user.uid));
-
-      if (userDoc.exists()) {
-        // uid를 반드시 함께 반환해야 함 — 없으면 이후 세션 동안(새로고침 전까지)
-        // user.uid를 참조하는 모든 기능(품질 점검 조회 등)이 조용히 빈 값으로 동작함
-        return { ...userDoc.data(), uid: userDoc.id } as UserAccount;
-      }
+      const profile = await AuthService.getUserByUid(userCredential.user.uid);
+      if (profile) return profile;
 
       // Auth 인증은 통과했지만 프로필 문서가 없는 상태(가입이 중간에 끊긴 계정).
       // 로그인된 채로 두면 이후 모든 요청이 권한 오류가 되므로 즉시 세션을 정리하고
@@ -100,17 +110,14 @@ export const AuthService = {
 
   async signup(user: UserAccount): Promise<boolean> {
     try {
-      const email = toEmail(user.id);
+      signupInProgress = true;
+      const userData = buildSignupProfile(user);
+      const email = toEmail(userData.id);
 
       // Firebase Auth에 사용자 생성
       const userCredential = await createUserWithEmailAndPassword(auth, email, user.password);
 
       // Firestore에 사용자 프로필 저장 (비밀번호 제외)
-      const { password: _pw, ...profileData } = user;
-      const userData = {
-        ...profileData,
-        id: user.id, // 원래 ID 유지
-      };
 
       try {
         await setDoc(doc(db, USERS_COLLECTION, userCredential.user.uid), userData);
@@ -145,6 +152,8 @@ export const AuthService = {
       }
 
       return false;
+    } finally {
+      signupInProgress = false;
     }
   },
 
@@ -153,23 +162,8 @@ export const AuthService = {
   },
 
   async updateUserResult(user: UserAccount): Promise<UserAccount> {
-    try {
-      const currentUser = auth.currentUser;
-      if (!currentUser) {
-        throw new Error('로그인이 필요합니다.');
-      }
-
-      // Firestore에서 사용자 문서 업데이트
-      await updateDoc(doc(db, USERS_COLLECTION, currentUser.uid), {
-        testResult: user.testResult,
-        testHistory: user.testHistory || []
-      });
-
-      return user;
-    } catch (error) {
-      console.error('Update result error:', error);
-      throw error;
-    }
+    // 과거 호출부가 남더라도 브라우저가 계산한 점수는 저장하지 않는다.
+    throw new Error('결과는 평가 서버에서만 확정할 수 있습니다.');
   },
 
   // 단일 사용자 조회 (uid로)
@@ -177,7 +171,14 @@ export const AuthService = {
     try {
       const userDoc = await getDoc(doc(db, USERS_COLLECTION, uid));
       if (userDoc.exists()) {
-        return { ...userDoc.data(), uid: userDoc.id } as UserAccount;
+        const user = { ...userDoc.data(), uid: userDoc.id } as UserAccount;
+        if (user.role === 'STUDENT') {
+          const results = await getDocs(query(collection(db, ASSESSMENT_RESULTS_COLLECTION), where('userId', '==', uid)));
+          return applyAssessmentResults(user, results.docs.map(d => d.data() as { result: NonNullable<UserAccount['testResult']> }));
+        }
+        if (user.role !== 'TEACHER') return user;
+        const approval = await getDoc(doc(db, TEACHER_APPROVALS_COLLECTION, uid));
+        return applyTeacherApproval(user, approval.exists() ? approval.data() : null);
       }
       return null;
     } catch (error) {
@@ -186,16 +187,47 @@ export const AuthService = {
     }
   },
 
+  // 승인 취소·소속 변경이 진행 중인 화면에도 반영되도록 본인 권한 기록을 구독한다.
+  watchUserAccess(uid: string, onChange: (user: UserAccount | null) => void, onError: (error: Error) => void): () => void {
+    let active = true;
+    let profile: UserAccount | null | undefined;
+    let approval: { active?: boolean; academyId?: string } | null | undefined;
+    let results: { result: NonNullable<UserAccount['testResult']> }[] | undefined;
+    const notify = () => {
+      if (active && profile !== undefined && approval !== undefined && results !== undefined) {
+        onChange(profile ? applyTeacherApproval(profile.role === 'STUDENT' ? applyAssessmentResults(profile, results) : profile, approval) : null);
+      }
+    };
+    const stopProfile = onSnapshot(doc(db, USERS_COLLECTION, uid), snapshot => {
+      profile = snapshot.exists() ? { ...snapshot.data(), uid } as UserAccount : null;
+      notify();
+    }, onError);
+    const stopApproval = onSnapshot(doc(db, TEACHER_APPROVALS_COLLECTION, uid), snapshot => {
+      approval = snapshot.exists() ? snapshot.data() : null;
+      notify();
+    }, onError);
+    const stopResults = onSnapshot(query(collection(db, ASSESSMENT_RESULTS_COLLECTION), where('userId', '==', uid)), snapshot => {
+      results = snapshot.docs.map(d => d.data() as { result: NonNullable<UserAccount['testResult']> });
+      notify();
+    }, onError);
+    return () => { active = false; stopProfile(); stopApproval(); stopResults(); };
+  },
+
   // 관리자용: 모든 사용자 가져오기 (전체 학원 대상 — ADMIN 전용)
   async getAllUsers(): Promise<UserAccount[]> {
     try {
-      const querySnapshot = await getDocs(collection(db, USERS_COLLECTION));
+      const [querySnapshot, approvalSnapshot, resultSnapshot] = await Promise.all([
+        getDocs(collection(db, USERS_COLLECTION)), getDocs(collection(db, TEACHER_APPROVALS_COLLECTION)), getDocs(collection(db, ASSESSMENT_RESULTS_COLLECTION)),
+      ]);
+      const approvals = new Map(approvalSnapshot.docs.map(d => [d.id, d.data()]));
       const users: UserAccount[] = [];
 
       querySnapshot.forEach((doc) => {
         const userData = doc.data() as UserAccount;
         // Firestore Document ID를 uid 필드에 매핑
-        users.push({ ...userData, uid: doc.id });
+        const profile = { ...userData, uid: doc.id };
+        const verified = resultSnapshot.docs.filter(d => d.data().userId === doc.id).map(d => d.data() as { result: NonNullable<UserAccount['testResult']> });
+        users.push(applyTeacherApproval(userData.role === 'STUDENT' ? applyAssessmentResults(profile, verified) : profile, approvals.get(doc.id) || null));
       });
 
       return users;
@@ -215,7 +247,15 @@ export const AuthService = {
       const q = query(collection(db, USERS_COLLECTION), ...clauses);
       const querySnapshot = await getDocs(q);
 
-      return querySnapshot.docs.map((doc) => ({ ...doc.data(), uid: doc.id } as UserAccount));
+      if (role === 'STUDENT') {
+        const resultSnapshot = await getDocs(query(collection(db, ASSESSMENT_RESULTS_COLLECTION), where('academyId', '==', academyId)));
+        return querySnapshot.docs.map(doc => applyAssessmentResults({ ...doc.data(), uid: doc.id } as UserAccount,
+          resultSnapshot.docs.filter(d => d.data().userId === doc.id).map(d => d.data() as { result: NonNullable<UserAccount['testResult']> })));
+      }
+      if (role !== 'TEACHER') return querySnapshot.docs.map(doc => ({ ...doc.data(), uid: doc.id } as UserAccount));
+      const approvalSnapshot = await getDocs(query(collection(db, TEACHER_APPROVALS_COLLECTION), where('academyId', '==', academyId)));
+      const approvals = new Map(approvalSnapshot.docs.map(d => [d.id, d.data()]));
+      return querySnapshot.docs.map(doc => applyTeacherApproval({ ...doc.data(), uid: doc.id } as UserAccount, approvals.get(doc.id) || null));
     } catch (error) {
       console.error('Get users by academy error:', error);
       return [];
@@ -227,11 +267,28 @@ export const AuthService = {
     try {
       if (!user.uid) throw new Error('User UID is missing');
 
-      // 업데이트할 필드만 추출 (id, password 등 변경 불가 항목 제외 가능하지만, 일단 전체 업데이트 허용)
-      // 단, uid 필드는 Firestore에 저장할 필요 없으므로 구조 분해로 제외 가능
-      const { uid, ...dataToUpdate } = user;
-
-      await updateDoc(doc(db, USERS_COLLECTION, user.uid), dataToUpdate);
+      const actorUid = auth.currentUser?.uid;
+      if (!actorUid) throw new Error('로그인이 필요합니다.');
+      const actor = await getDoc(doc(db, USERS_COLLECTION, actorUid));
+      if (!actor.exists() || actor.data().role !== 'ADMIN') throw new Error('본부 관리자만 수정할 수 있습니다.');
+      const fields = ['name', 'school', 'grade', 'phone', 'parentPhone', 'role', 'academyId', 'assignedTeacherId', 'program'] as const;
+      const patch = withoutUndefined(Object.fromEntries(fields.filter(key => user[key] !== undefined).map(key => [key, user[key]])));
+      const approved = user.role === 'TEACHER' && user.teacherApproval === 'APPROVED';
+      if (approved && !user.academyId) throw new Error('승인할 소속 지점을 선택해주세요.');
+      await runTransaction(db, async transaction => {
+        const ref = doc(db, USERS_COLLECTION, user.uid!);
+        const existing = await transaction.get(ref);
+        if (!existing.exists()) throw new Error('사용자를 찾을 수 없습니다.');
+        if (approved) {
+          const academy = await transaction.get(doc(db, ACADEMIES_COLLECTION, user.academyId!));
+          if (!academy.exists()) throw new Error('등록된 지점을 선택해주세요.');
+        }
+        transaction.update(ref, { ...patch, isAcademyAdmin: approved && user.isAcademyAdmin === true,
+          ...(user.role === 'TEACHER' ? { teacherApproval: user.teacherApproval || 'PENDING' } : {}) });
+        const approvalRef = doc(db, TEACHER_APPROVALS_COLLECTION, user.uid!);
+        if (approved) transaction.set(approvalRef, { academyId: user.academyId, active: true, approvedBy: actorUid, approvedAt: serverTimestamp() });
+        else transaction.delete(approvalRef);
+      });
       return true;
     } catch (error) {
       console.error('Update user error:', error);
@@ -256,7 +313,10 @@ export const AuthService = {
   // 관리자용: 사용자 삭제
   async deleteUser(uid: string): Promise<boolean> {
     try {
-      await deleteDoc(doc(db, USERS_COLLECTION, uid));
+      const batch = writeBatch(db);
+      batch.delete(doc(db, USERS_COLLECTION, uid));
+      batch.delete(doc(db, TEACHER_APPROVALS_COLLECTION, uid));
+      await batch.commit();
       return true;
     } catch (error) {
       console.error('Delete user error:', error);
@@ -305,7 +365,7 @@ export const AssetService = {
 
   async getApprovedAssets(gradeGroup: GradeGroupType): Promise<Asset[]> {
     try {
-      // status가 APPROVED인 것과 status 필드가 없는 기존 데이터 모두 포함
+      // 검토자가 명시적으로 승인한 자료만 제공한다.
       const q = query(
         collection(db, ASSETS_COLLECTION),
         where('gradeGroup', '==', gradeGroup)
@@ -315,8 +375,7 @@ export const AssetService = {
 
       querySnapshot.forEach((doc) => {
         const data = doc.data();
-        // REJECTED가 아닌 모든 asset 포함 (status 없음 = 기존 데이터 = 사용 가능)
-        if (data.status !== 'REJECTED') {
+        if (isApproved(data)) {
           assets.push({ ...data, assetId: doc.id } as Asset);
         }
       });
@@ -505,7 +564,7 @@ export const AcademyService = {
   async createAcademy(name: string, region: string): Promise<Academy | null> {
     try {
       // 고유 코드 생성 (예: GACHI_A1B2)
-      const uniqueSuffix = Math.random().toString(36).substring(2, 6).toUpperCase();
+      const uniqueSuffix = crypto.randomUUID().replaceAll('-', '').slice(0, 8).toUpperCase();
       const code = `GACHI_${uniqueSuffix}`;
 
       const newAcademy: Academy = {
@@ -516,7 +575,12 @@ export const AcademyService = {
         createdAt: new Date().toISOString()
       };
 
-      await setDoc(doc(db, ACADEMIES_COLLECTION, newAcademy.id), newAcademy);
+      await runTransaction(db, async transaction => {
+        const codeRef = doc(db, ACADEMY_JOIN_CODES_COLLECTION, code);
+        if ((await transaction.get(codeRef)).exists()) throw new Error('가입 코드가 중복되었습니다. 다시 시도해주세요.');
+        transaction.set(doc(db, ACADEMIES_COLLECTION, newAcademy.id), newAcademy);
+        transaction.set(codeRef, { academyId: newAcademy.id, name, region, active: true });
+      });
       return newAcademy;
     } catch (error) {
       console.error('Create academy error:', error);
@@ -553,20 +617,38 @@ export const AcademyService = {
   // 학원 코드 검증
   async validateAcademyCode(code: string): Promise<Academy | null> {
     try {
-      const q = query(
-        collection(db, ACADEMIES_COLLECTION),
-        where('code', '==', code)
-      );
-      const querySnapshot = await getDocs(q);
-
-      if (!querySnapshot.empty) {
-        return querySnapshot.docs[0].data() as Academy;
-      }
-      return null;
+      const normalized = normalizeAcademyCode(code);
+      if (!isValidAcademyCode(normalized)) return null;
+      const snapshot = await getDoc(doc(db, ACADEMY_JOIN_CODES_COLLECTION, normalized));
+      if (!snapshot.exists() || snapshot.data().active !== true) return null;
+      const data = snapshot.data();
+      return { id: data.academyId, name: data.name, region: data.region, code: normalized, createdAt: '' };
     } catch (error) {
       console.error('Validate academy code error:', error);
       return null;
     }
+  },
+
+  // 이전 지점 코드를 새 단건 조회용 목록에 연결한다. 관리자가 검토한 후 화면에서 실행한다.
+  async prepareExistingJoinCodes(): Promise<number> {
+    const actorUid = auth.currentUser?.uid;
+    if (!actorUid) throw new Error('본부 관리자 로그인이 필요합니다.');
+    const actor = await getDoc(doc(db, USERS_COLLECTION, actorUid));
+    if (!actor.exists() || actor.data().role !== 'ADMIN') throw new Error('본부 관리자만 가입 코드를 연결할 수 있습니다.');
+    // 조회 실패를 빈 목록의 성공으로 취급하지 않는다.
+    const snapshot = await getDocs(collection(db, ACADEMIES_COLLECTION));
+    const academies = snapshot.docs.map(document => ({ ...document.data(), id: document.id } as Academy));
+    const codes = academies.map(a => normalizeAcademyCode(a.code));
+    if (codes.some(code => !isValidAcademyCode(code)) || new Set(codes).size !== codes.length) throw new Error('기존 가입 코드 형식 또는 중복을 확인해주세요.');
+    for (const academy of academies) {
+      const ref = doc(db, ACADEMY_JOIN_CODES_COLLECTION, normalizeAcademyCode(academy.code));
+      await runTransaction(db, async transaction => {
+        const existing = await transaction.get(ref);
+        if (existing.exists() && existing.data().academyId !== academy.id) throw new Error('다른 지점에 연결된 코드가 있습니다.');
+        transaction.set(ref, { academyId: academy.id, name: academy.name, region: academy.region, active: existing.exists() ? existing.data().active === true : true });
+      });
+    }
+    return academies.length;
   }
 };
 
@@ -621,36 +703,17 @@ export const CurriculumService = {
 const CONSULTATION_REQUESTS_COLLECTION = 'consultation_requests';
 
 export const ConsultationService = {
-  // 학생/학부모가 리포트 화면에서 상담을 신청
-  async requestConsultation(student: UserAccount): Promise<boolean> {
-    try {
-      if (!student.uid) throw new Error('Student uid is missing');
-
-      const request: ConsultationRequest = {
-        id: crypto.randomUUID(),
-        studentUid: student.uid,
-        studentName: student.name,
-        academyId: student.academyId || 'UNASSIGNED',
-        status: 'PENDING',
-        requestedAt: new Date().toISOString()
-      };
-
-      await setDoc(doc(db, CONSULTATION_REQUESTS_COLLECTION, request.id), request);
-      return true;
-    } catch (error) {
-      console.error('Request consultation error:', error);
-      return false;
-    }
+  watchPendingRequests(academyId: string, listener: (requests: ConsultationRequest[]) => void, onError: () => void) {
+    return onSnapshot(query(collection(db, CONSULTATION_REQUESTS_COLLECTION), where('academyId', '==', academyId), where('status', '==', 'PENDING')),
+      snapshot => listener(snapshot.docs.map(d => ({ ...d.data(), id: d.id } as ConsultationRequest))), onError);
   },
-
   // 관리자용: 전체 학원의 상담 요청 조회 (가맹 운영 대시보드)
   async getAllRequests(): Promise<ConsultationRequest[]> {
     try {
       const snapshot = await getDocs(collection(db, CONSULTATION_REQUESTS_COLLECTION));
-      return snapshot.docs.map(d => d.data() as ConsultationRequest);
+      return snapshot.docs.map(d => ({ ...d.data(), id: d.id } as ConsultationRequest));
     } catch (error) {
-      console.error('Get all consultation requests error:', error);
-      return [];
+      throw new Error('상담 목록을 불러오지 못했습니다. 다시 확인해주세요.');
     }
   },
 
@@ -663,16 +726,15 @@ export const ConsultationService = {
         where('status', '==', 'PENDING')
       );
       const snapshot = await getDocs(q);
-      return snapshot.docs.map(d => d.data() as ConsultationRequest);
+      return snapshot.docs.map(d => ({ ...d.data(), id: d.id } as ConsultationRequest));
     } catch (error) {
-      console.error('Get pending consultation requests error:', error);
-      return [];
+      throw new Error('상담 목록을 불러오지 못했습니다. 다시 확인해주세요.');
     }
   },
 
   async markResolved(requestId: string): Promise<boolean> {
     try {
-      await updateDoc(doc(db, CONSULTATION_REQUESTS_COLLECTION, requestId), { status: 'DONE' });
+      await ConsultationApi.complete(requestId);
       return true;
     } catch (error) {
       console.error('Resolve consultation request error:', error);
@@ -722,7 +784,7 @@ const READING_LOGS_COLLECTION = 'reading_logs';
 export const ReadingLogService = {
   async create(log: ReadingLog): Promise<boolean> {
     try {
-      await setDoc(doc(db, READING_LOGS_COLLECTION, log.id), log);
+      await setDoc(doc(db, READING_LOGS_COLLECTION, log.id), withoutUndefined(log));
       return true;
     } catch (error) {
       console.error('Create reading log error:', error);
@@ -760,7 +822,7 @@ const WRITINGS_COLLECTION = 'writings';
 export const WritingService = {
   async create(writing: Writing): Promise<boolean> {
     try {
-      await setDoc(doc(db, WRITINGS_COLLECTION, writing.id), writing);
+      await setDoc(doc(db, WRITINGS_COLLECTION, writing.id), withoutUndefined(writing));
       return true;
     } catch (error) {
       console.error('Create writing error:', error);
@@ -773,8 +835,10 @@ export const WritingService = {
     try {
       const q = query(collection(db, WRITINGS_COLLECTION), where('studentUid', '==', studentUid));
       const snapshot = await getDocs(q);
+      const confirmations = await getDocs(query(collection(db, WRITING_CONFIRMATIONS_COLLECTION), where('studentUid', '==', studentUid)));
+      const confirmed = new Map(confirmations.docs.map(d => [d.id, d.data() as WritingConfirmation]));
       return snapshot.docs
-        .map(d => d.data() as Writing)
+        .map(d => applyWritingConfirmation({ ...d.data(), id: d.id } as Writing, confirmed.get(d.id) || null))
         .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
     } catch (error) {
       console.error('Get writings by student error:', error);
@@ -787,8 +851,10 @@ export const WritingService = {
     try {
       const q = query(collection(db, WRITINGS_COLLECTION), where('academyId', '==', academyId));
       const snapshot = await getDocs(q);
+      const confirmations = await getDocs(query(collection(db, WRITING_CONFIRMATIONS_COLLECTION), where('academyId', '==', academyId)));
+      const confirmed = new Map(confirmations.docs.map(d => [d.id, d.data() as WritingConfirmation]));
       return snapshot.docs
-        .map(d => d.data() as Writing)
+        .map(d => applyWritingConfirmation({ ...d.data(), id: d.id } as Writing, confirmed.get(d.id) || null))
         .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
     } catch (error) {
       console.error('Get writings by academy error:', error);
@@ -811,13 +877,22 @@ export const WritingService = {
   },
 
   // 교사 확인 완료
-  async confirm(writingId: string, teacherComment: string, teacherName: string): Promise<boolean> {
+  async confirm(writingId: string, teacherComment: string, _teacherName?: string): Promise<boolean> {
     try {
-      await updateDoc(doc(db, WRITINGS_COLLECTION, writingId), {
-        teacherComment,
-        confirmedAt: new Date().toISOString(),
-        confirmedBy: teacherName,
-        status: 'TEACHER_CONFIRMED'
+      const actorUid = auth.currentUser?.uid;
+      if (!actorUid || !teacherComment.trim()) throw new Error('교사 로그인과 코멘트가 필요합니다.');
+      await runTransaction(db, async transaction => {
+        const ref = doc(db, WRITINGS_COLLECTION, writingId);
+        const [snapshot, actor] = await Promise.all([transaction.get(ref), transaction.get(doc(db, USERS_COLLECTION, actorUid))]);
+        if (!snapshot.exists() || !actor.exists()) throw new Error('확인할 글 또는 교사 계정이 없습니다.');
+        const writing = snapshot.data() as Writing;
+        const teacherName = actor.data().name;
+        transaction.set(doc(db, WRITING_CONFIRMATIONS_COLLECTION, writingId), {
+          writingId, studentUid: writing.studentUid, academyId: writing.academyId,
+          teacherUid: actorUid, teacherName, comment: teacherComment.trim(), confirmedAt: serverTimestamp(),
+        });
+        transaction.update(ref, { teacherComment: teacherComment.trim(), confirmedAt: new Date().toISOString(),
+          confirmedBy: teacherName, confirmedByUid: actorUid, status: 'TEACHER_CONFIRMED' });
       });
       return true;
     } catch (error) {
@@ -896,10 +971,10 @@ export const LearningSessionService = {
         where('gradeGroup', '==', gradeGroup)
       );
       const querySnapshot = await getDocs(q);
-      // ARCHIVED가 아닌 모든 세션 포함 (status 없음 = 기존 데이터 = 사용 가능)
+      // 상태가 없거나 초안인 차시는 출제하지 않는다.
       return querySnapshot.docs
-        .map(doc => doc.data() as LearningSession)
-        .filter(s => s.status !== 'ARCHIVED');
+        .map(doc => ({ ...doc.data(), sessionId: doc.id } as LearningSession))
+        .filter(isApproved);
     } catch (error) {
       console.error('Get approved learning sessions error:', error);
       return [];
@@ -941,7 +1016,7 @@ export const LearningSessionService = {
     try {
       const q = query(collection(db, LEARNING_SESSIONS_COLLECTION), where('gradeGroup', '==', gradeGroup));
       const snapshot = await getDocs(q);
-      const list = snapshot.docs.map(d => d.data() as LearningSession);
+      const list = snapshot.docs.map(d => d.data() as LearningSession).filter(s => !s.authoringVersion);
       const byDate = (a: LearningSession, b: LearningSession) =>
         String(a.createdAt).localeCompare(String(b.createdAt));
 

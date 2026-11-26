@@ -1,16 +1,17 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { DiagnosticPassage } from '../../types';
+import type { DeliveredPassage } from '../../types/assessment';
 import { renderPassageContent } from '../../utils/renderPassageContent';
 
 interface DiagnosticTestProps {
-    passages: DiagnosticPassage[];
+    passages: DeliveredPassage[];
     currentPassageIdx: number;
     answers: Record<number, number>;
-    onAnswer: (questionId: number, choice: number, category: string, correctAnswer: number) => void;
+    onAnswer: (questionId: number, choice: number) => void;
     onNextPassage: () => void;
     onPrevPassage: () => void;
     onSubmit: () => void;
     timeLimitMin?: number; // 전체 제한시간 (분)
+    deadlineAt?: number; // 복구해도 바뀌지 않는 종료 시각
     onTimeUp?: () => void; // 시간 초과 콜백
 }
 
@@ -23,13 +24,15 @@ const DiagnosticTest: React.FC<DiagnosticTestProps> = ({
     onPrevPassage,
     onSubmit,
     timeLimitMin,
-    onTimeUp
+    onTimeUp,
+    deadlineAt
 }) => {
     const [mobileTab, setMobileTab] = useState<'passage' | 'questions'>('passage');
     const [highlightedSentence, setHighlightedSentence] = useState<string | null>(null);
-    const [remainingSec, setRemainingSec] = useState<number | null>(
-        timeLimitMin ? timeLimitMin * 60 : null
-    );
+    const fallbackDeadline = useRef(timeLimitMin ? Date.now() + timeLimitMin * 60_000 : null);
+    const deadline = deadlineAt ?? fallbackDeadline.current;
+    const [remainingSec, setRemainingSec] = useState<number | null>(deadline === null ? null : Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
+    const timeUpFired = useRef(false);
     const passageScrollRef = useRef<HTMLDivElement>(null);
     const scrollPositions = useRef<Record<number, number>>({});
 
@@ -41,16 +44,19 @@ const DiagnosticTest: React.FC<DiagnosticTestProps> = ({
     useEffect(() => { onTimeUpRef.current = onTimeUp; }, [onTimeUp]);
 
     useEffect(() => {
-        if (timeLimitMin == null) return;
-        const timer = setInterval(() => {
-            setRemainingSec(prev => (prev === null || prev <= 0 ? prev : prev - 1));
-        }, 1000);
+        if (deadline === null) return;
+        const tick = () => setRemainingSec(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
+        tick();
+        const timer = setInterval(tick, 1000);
         return () => clearInterval(timer);
-    }, [timeLimitMin]);
+    }, [deadline]);
 
     // 0초 도달 시 1회만 자동 제출
     useEffect(() => {
-        if (remainingSec === 0) onTimeUpRef.current?.();
+        if (remainingSec === 0 && !timeUpFired.current) {
+            timeUpFired.current = true;
+            onTimeUpRef.current?.();
+        }
     }, [remainingSec]);
 
     // 지문 변경 시 스크롤 위치 저장/복원 + 모바일 탭 리셋
@@ -130,7 +136,7 @@ const DiagnosticTest: React.FC<DiagnosticTestProps> = ({
                             </span>
                         )}
                         <span className="hidden md:inline-block px-3 py-1 bg-indigo-50 text-indigo-600 rounded-lg text-xs font-bold">
-                            AI 출제 위원: Google Gemini
+                            승인된 읽기 평가
                         </span>
                     </div>
                 </div>
@@ -203,7 +209,7 @@ const DiagnosticTest: React.FC<DiagnosticTestProps> = ({
                                         {q.options.map((opt, optIdx) => (
                                             <button
                                                 key={optIdx}
-                                                onClick={() => onAnswer(q.id, optIdx + 1, q.category, q.answer)}
+                                                onClick={() => onAnswer(q.id, optIdx + 1)}
                                                 className={`w-full text-left p-4 rounded-xl text-[15px] transition-all duration-200 flex items-start gap-3 group ${answers[q.id] === optIdx + 1
                                                     ? 'bg-indigo-50 text-indigo-700 font-bold ring-1 ring-indigo-200'
                                                     : 'bg-gray-50 text-gray-600 hover:bg-gray-100'

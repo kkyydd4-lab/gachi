@@ -20,6 +20,7 @@ import {
     where
 } from 'firebase/firestore';
 import { TestSession, QuestionLog } from '../types';
+import { withoutUndefined } from '../utils/firestoreData';
 
 // 컬렉션 참조
 const SESSIONS_COLLECTION = 'test_sessions';
@@ -194,8 +195,8 @@ export const logDropOff = (
         reason
     };
 
-    // 이탈 시 즉시 Firebase 저장 시도
-    saveSessionToFirebase(session);
+    updateSessionProgress(session);
+    // 이전 방식의 이탈 기록은 브라우저 복구용으로만 남긴다.
 
     return session;
 };
@@ -269,16 +270,8 @@ export const calculateSessionSummary = (
  * 세션 데이터 Firebase 저장
  */
 export const saveSessionToFirebase = async (session: TestSession): Promise<boolean> => {
-    const result = await saveWithRetry(
-        async () => {
-            await setDoc(doc(db, SESSIONS_COLLECTION, session.sessionId), session);
-            return true;
-        },
-        `pending_session_${session.sessionId}`,
-        session
-    );
-
-    return result !== null;
+    // 확정 점수·정오 로그는 평가 서버만 저장한다. 이전 호출도 실패로 알린다.
+    return false;
 };
 
 /**
@@ -303,20 +296,7 @@ export const getSessionsByUser = async (userId: string): Promise<TestSession[]> 
  * 로컬에 백업된 세션 복구 및 재전송
  */
 export const retryPendingSessions = async (): Promise<void> => {
-    const keys = Object.keys(localStorage).filter(k => k.startsWith('pending_session'));
-
-    for (const key of keys) {
-        try {
-            const data = JSON.parse(localStorage.getItem(key) || '');
-            if (data?.sessionId) {
-                await setDoc(doc(db, SESSIONS_COLLECTION, data.sessionId), data);
-                localStorage.removeItem(key);
-
-            }
-        } catch (error) {
-            console.error(`[Analytics] 백업 세션 복구 실패: ${key}`, error);
-        }
-    }
+    // 이전 백업은 임의 삭제·재전송하지 않는다. 필요 시 운영자가 별도로 확인한다.
 };
 
 // ========================================
@@ -328,7 +308,7 @@ export const retryPendingSessions = async (): Promise<void> => {
  */
 export const analyzeTimeByQuestion = (
     logs: QuestionLog[]
-): { questionId: number; avgTime: number; category: string }[] => {
+): { questionId: number; avgTime: number | null; category: string }[] => {
     return logs.map(log => ({
         questionId: log.questionId,
         avgTime: log.timeSpent,
@@ -337,9 +317,7 @@ export const analyzeTimeByQuestion = (
 };
 
 // 서비스 초기화 시 백업 세션 복구 시도
-if (typeof window !== 'undefined') {
-    retryPendingSessions();
-}
+// 이전 브라우저 백업을 확정 로그로 재전송하지 않는다.
 
 export default {
     startSession,

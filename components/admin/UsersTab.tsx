@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { UserAccount, Academy, TeacherQualityCheck, QUALITY_CHECK_CRITERIA } from '../../types';
 import TeacherQualityModal from './TeacherQualityModal';
+import { AcademyService } from '../../services/api';
 
 interface UsersTabProps {
     users: UserAccount[];
@@ -25,6 +26,15 @@ const UsersTab: React.FC<UsersTabProps> = ({
     adminName = '관리자'
 }) => {
     const [qualityModalTeacher, setQualityModalTeacher] = useState<UserAccount | null>(null);
+    const [preparingCodes, setPreparingCodes] = useState(false);
+    const [codeMessage, setCodeMessage] = useState('');
+    const prepareCodes = async () => {
+        if (preparingCodes) return;
+        setPreparingCodes(true);
+        try { setCodeMessage(`${await AcademyService.prepareExistingJoinCodes()}개 지점의 기존 가입 코드를 연결했습니다.`); }
+        catch (error) { setCodeMessage(error instanceof Error ? error.message : '가입 코드 연결에 실패했습니다.'); }
+        finally { setPreparingCodes(false); }
+    };
 
     const latestCheckFor = (teacherUid?: string) => {
         if (!teacherUid) return null;
@@ -41,6 +51,11 @@ const UsersTab: React.FC<UsersTabProps> = ({
                     등록 학원 현황
                 </h3>
                 <div className="overflow-x-auto">
+                    <button onClick={prepareCodes} disabled={preparingCodes} className="mb-3 px-4 py-2 bg-indigo-50 text-indigo-600 font-bold rounded-xl text-sm disabled:opacity-50">
+                        {preparingCodes ? '연결 중...' : '기존 가입 코드 연결'}
+                    </button>
+                    <p className="text-xs text-gray-500 mb-4">기존 지점은 새 규칙 적용 후 코드를 한 번 연결해주세요. 이후 생성하는 지점은 자동 연결됩니다.</p>
+                    {codeMessage && <p role="status" className="text-sm text-navy mb-4">{codeMessage}</p>}
                     <table className="w-full">
                         <thead>
                             <tr className="text-left border-b border-gray-100">
@@ -75,6 +90,7 @@ const UsersTab: React.FC<UsersTabProps> = ({
                     <span className="material-symbols-outlined text-blue-500">school</span>
                     등록 선생님 현황
                 </h3>
+                <p className="text-sm text-gray-500 mb-4">신규·기존 미승인 교사는 학생 정보를 볼 수 없습니다. 수정 화면에서 소속을 확인하고 이용 승인 또는 반려를 저장해주세요.</p>
                 <div className="overflow-x-auto">
                     <table className="w-full">
                         <thead>
@@ -94,10 +110,13 @@ const UsersTab: React.FC<UsersTabProps> = ({
                                 <tr key={u.id} className="hover:bg-gray-50/50 transition-colors">
                                     <td className="py-4 font-bold text-navy pl-4 flex items-center gap-2">
                                         {u.name}
+                                        <span className={`text-[10px] px-2 py-1 rounded font-bold ${u.teacherApproval === 'APPROVED' ? 'bg-green-50 text-green-700' : 'bg-amber-50 text-amber-700'}`}>
+                                            {u.teacherApproval === 'APPROVED' ? '승인' : u.teacherApproval === 'REJECTED' ? '반려' : '승인 대기'}
+                                        </span>
                                         {u.isAcademyAdmin && <span className="text-[10px] bg-blue-100 text-blue-600 px-1.5 py-0.5 rounded font-bold">원장</span>}
                                     </td>
                                     <td className="py-4 text-sm text-navy font-bold">
-                                        {academies.find(a => a.id === u.academyId)?.name || <span className="text-gray-400">-</span>}
+                                        {academies.find(a => a.id === (u.academyId || u.requestedAcademyId))?.name || <span className="text-gray-400">-</span>}
                                     </td>
                                     <td className="py-4 text-sm text-gray-500">{u.phone}</td>
                                     <td className="py-4 text-sm text-gray-500">{u.signupDate}</td>
@@ -162,7 +181,7 @@ const UsersTab: React.FC<UsersTabProps> = ({
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-gray-50">
-                            {users.filter(u => !u.isAdmin && u.role !== 'TEACHER').map(u => {
+                            {users.filter(u => u.role === 'STUDENT').map(u => {
                                 const renewal = u.program?.nextRenewalDate;
                                 const daysLeft = renewal ? Math.ceil((new Date(renewal).getTime() - Date.now()) / (1000 * 60 * 60 * 24)) : null;
                                 return (
@@ -211,7 +230,7 @@ const UsersTab: React.FC<UsersTabProps> = ({
                                     </tr>
                                 );
                             })}
-                            {users.filter(u => !u.isAdmin && u.role !== 'TEACHER').length === 0 && (
+                            {users.filter(u => u.role === 'STUDENT').length === 0 && (
                                 <tr><td colSpan={7} className="py-8 text-center text-gray-300 font-bold">등록된 학생이 없습니다.</td></tr>
                             )}
                         </tbody>

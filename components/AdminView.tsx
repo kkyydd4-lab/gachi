@@ -8,11 +8,12 @@ import AdminAnalytics from './AdminAnalytics';
 // Sub-components
 import AdminHeader from './admin/AdminHeader';
 import DashboardTab from './admin/DashboardTab';
-import GenerateTab from './admin/GenerateTab';
 import ReviewTab from './admin/ReviewTab';
 import UsersTab from './admin/UsersTab';
 import AcademyTab from './admin/AcademyTab';
 import AcademyOpsTab from './admin/AcademyOpsTab';
+import ConsultationsTab from './admin/ConsultationsTab';
+import ShortResponseReviewQueue from './report/ShortResponseReviewQueue';
 import ManualsTab from './admin/ManualsTab';
 import SettingsModal from './admin/SettingsModal';
 import UserEditModal from './admin/UserEditModal';
@@ -50,20 +51,19 @@ const AdminView: React.FC<AdminViewProps> = ({ onBack, adminName = '관리자' }
   const { data: assets = [], refetch: refetchAssets } = useAssets();
   const { data: academies = [], refetch: refetchAcademies } = useAcademies();
   const { data: learningSessions = [], refetch: refetchLearningSessions } = useLearningSessions();
-  const { data: consultationRequests = [] } = useConsultationRequests();
+  const { data: consultationRequests = [], refetch: refetchConsultations, isLoading: consultationsLoading, isError: consultationsError } = useConsultationRequests();
   const { data: manuals = [] } = useManuals();
   const saveManualMutation = useSaveManual();
   const deleteManualMutation = useDeleteManual();
   const { data: qualityChecks = [] } = useQualityChecks();
   const saveQualityCheckMutation = useSaveQualityCheck();
 
-  const [tab, setTab] = useState<'dashboard' | 'generate' | 'review' | 'users' | 'analytics' | 'academy' | 'ops' | 'manuals'>('dashboard');
+  const [tab, setTab] = useState<'dashboard' | 'review' | 'users' | 'analytics' | 'academy' | 'ops' | 'manuals' | 'consultations' | 'shortResponses'>('dashboard');
 
   // Local config state for editing (synced with fetched config)
   const [config, setConfig] = useState<AdminConfig>({
     gradeGroup: '초등 중학년',
     targetSubject: '종합(인문+사회+과학+예술)',
-    difficulty: '중',
     countPerCategory: GRADE_ARCHITECTURES['초등 중학년'],
     promptTemplates: {}
   });
@@ -169,7 +169,6 @@ const AdminView: React.FC<AdminViewProps> = ({ onBack, adminName = '관리자' }
                 charCount: cur?.config?.charCount || '400~500자',
                 style: cur?.config?.style || '설명문',
                 generateCount: cur?.config?.generateCount || 1,
-                difficulty: config.difficulty,
                 instruction: config.customInstruction || '',
                 basePrompt: currentPromptText
               }
@@ -210,7 +209,7 @@ const AdminView: React.FC<AdminViewProps> = ({ onBack, adminName = '관리자' }
   };
 
   const bulkDeleteRejected = async () => {
-    const rejectedAssets = assets.filter(a => a.status === 'REJECTED');
+    const rejectedAssets = assets.filter(a => a.status === 'REJECTED' && !a.authoringVersion);
     if (rejectedAssets.length === 0) return;
 
     if (confirm(`반려된 문항 ${rejectedAssets.length}개를 모두 영구 삭제하시겠습니까?`)) {
@@ -265,16 +264,11 @@ const AdminView: React.FC<AdminViewProps> = ({ onBack, adminName = '관리자' }
             learningSessions={learningSessions}
           />
         )}
-        {tab === 'generate' && (
-          <GenerateTab
-            onRefreshAssets={refetchAssets}
-            onRefreshSessions={refetchLearningSessions}
-          />
-        )}
         {tab === 'review' && (
           <ReviewTab
             config={config}
             filteredAssets={filteredAssets}
+            allAssets={assets}
             filterStatus={filterStatus}
             setFilterStatus={setFilterStatus}
             updateAssetStatus={updateAssetStatus}
@@ -283,6 +277,7 @@ const AdminView: React.FC<AdminViewProps> = ({ onBack, adminName = '관리자' }
             bulkDeleteRejected={bulkDeleteRejected}
             learningSessions={learningSessions}
             updateLearningSessionStatus={(sessionId, status) => updateLearningSessionStatusMutation.mutate({ sessionId, status })}
+            onAuthoringChanged={() => { void refetchAssets(); void refetchLearningSessions(); }}
             deleteLearningSession={(sessionId) => deleteLearningSessionMutation.mutate(sessionId)}
           />
         )}
@@ -298,6 +293,9 @@ const AdminView: React.FC<AdminViewProps> = ({ onBack, adminName = '관리자' }
           />
         )}
         {tab === 'analytics' && <AdminAnalytics isVisible={tab === 'analytics'} />}
+        {tab === 'consultations' && <ConsultationsTab requests={consultationRequests} academies={academies} users={users}
+          loading={consultationsLoading} loadError={consultationsError} onRefresh={refetchConsultations} />}
+        {tab === 'shortResponses' && <ShortResponseReviewQueue />}
         {tab === 'academy' && (
           <AcademyTab
             academies={academies}

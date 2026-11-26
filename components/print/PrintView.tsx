@@ -202,6 +202,11 @@ const PrintView: React.FC<PrintViewProps> = ({ sessionIdProp }) => {
                 setSession(found);
                 const loaded = await Promise.all(found.assetIds.map(id => AssetService.getAssetById(id)));
                 const valid = loaded.filter((a): a is Asset => a !== null);
+                if (found.authoringVersion && valid.length !== found.assetIds.length) {
+                    setError('원본에 연결된 지문이 누락되어 인쇄할 수 없습니다. 본부에서 원본을 확인해주세요.');
+                    setAssets([]);
+                    return;
+                }
                 if (valid.length === 0) setError('이 차시에 연결된 지문을 불러오지 못했습니다.');
                 setAssets(valid);
             } catch (e) {
@@ -238,8 +243,9 @@ const PrintView: React.FC<PrintViewProps> = ({ sessionIdProp }) => {
                     <h1 className="pr-title">{session?.title}</h1>
                 </div>
                 <div className="pr-meta">
-                    <div>{session?.gradeGroup} · 난이도 {session?.difficulty}</div>
-                    <div>총 {allQuestions.length}문항 · 제한시간 {timeLimit}분</div>
+                    <div>{session?.gradeGroup}</div>
+                    <div>객관식 {allQuestions.length}문항 · 제한시간 {timeLimit}분{session?.authoredPackage?.shortResponse ? ' · 선택 서술형 별도' : ''}</div>
+                    {session?.authoringVersion && session.status !== 'APPROVED' && <div>검토용 초안 · 출제 승인 전</div>}
                     <div style={{ fontWeight: 800, color: '#111827' }}>{docTitle}</div>
                 </div>
             </div>
@@ -260,6 +266,12 @@ const PrintView: React.FC<PrintViewProps> = ({ sessionIdProp }) => {
      */
     const groups: Block[][] = useMemo(() => {
         if (!session) return [];
+        const short = session.authoredPackage?.shortResponse;
+        const shortQuestion: Block[] = short ? [{ key: 'short-question', node: <div className="pr-q">
+            <div className="pr-block-title">선택 서술형 · 객관식 결과와 별도 확인</div>
+            <p>객관식을 마친 뒤 원하는 경우 작성합니다. 지문 {short.passageIndex}의 내용을 근거로 2~3문장으로 설명해주세요. 객관식 점수와 합산하지 않습니다.</p>
+            <p style={{ marginTop: '3mm', fontWeight: 700 }}>{short.prompt}</p>
+        </div> }] : [];
 
         if (mode === 'paper') {
             const perSection = sections.map((sec, idx) => {
@@ -307,7 +319,7 @@ const PrintView: React.FC<PrintViewProps> = ({ sessionIdProp }) => {
             // 지문마다 새 쪽에서 시작하게 하면, 조금만 넘쳐도 뒤쪽이 텅 빈 채로 남는다.
             // (초등 저학년 1차시가 58% + 50% 두 쪽으로 쪼개지던 문제)
             // 문제집처럼 위에서부터 이어서 채우고, 지문 상자는 통째로만 넘어가게 둔다.
-            return [perSection.flat()];
+            return [perSection.flat(), ...(short ? [shortQuestion] : [])];
         }
 
         if (mode === 'answer') {
@@ -337,6 +349,10 @@ const PrintView: React.FC<PrintViewProps> = ({ sessionIdProp }) => {
                     ),
                 })),
             ];
+            if (short) blocks.push(...shortQuestion, { key: 'short-answer-space', node: <div>
+                <p>도움 여부: □ 도움 없음　□ 입력·기기 조작 도움　□ 내용 설명 도움</p>
+                {[1, 2, 3, 4].map(line => <div key={line} style={{ borderBottom: '1px solid #9ca3af', height: '10mm' }} />)}
+            </div> });
             return [blocks];
         }
 
@@ -381,6 +397,11 @@ const PrintView: React.FC<PrintViewProps> = ({ sessionIdProp }) => {
                 ),
             })),
         ];
+        if (short) blocks.push(...shortQuestion,
+            { key: 'short-understanding', node: <div className="pr-q"><b>확인할 내용</b><p>{short.expectedUnderstanding}</p><p>글의 이해·지문 근거·근거 연결·의미 전달을 교사가 확인합니다.</p></div> },
+            { key: 'short-evidence', node: <div className="pr-q"><b>지문 근거 예시</b>{short.evidenceExamples.map((evidence, index) => <p key={index}>“{evidence}”</p>)}</div> },
+            { key: 'short-full-example', node: <div className="pr-q"><b>확인 예시와 판정 이유</b><p>{short.fullExample}</p></div> },
+            { key: 'short-partial-example', node: <div className="pr-q"><b>부분 확인 예시와 판정 이유</b><p>{short.partialExample}</p><p>다른 표현이나 다른 적절한 근거도 확인할 수 있습니다. 예시와 문장이 같아야 하는 것은 아닙니다.</p></div> });
         return [blocks];
     }, [mode, sections, session, allQuestions, timeLimit]);
 

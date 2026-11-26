@@ -11,9 +11,10 @@ export interface Academy {
 export interface CompetencyData {
     label: string;
     score: number;
-    average: number;
+    average?: number; // 과거 기록 호환용. 검증된 규준이 없어 화면에서는 사용하지 않는다.
     correct: number;  // 맞은 개수
     total: number;    // 전체 문제 수
+    answered?: number; // 실제 유효 응답 수 (미응답과 오답 구분)
 }
 
 export interface Prescription {
@@ -34,6 +35,7 @@ export interface WrongAnswerRecord {
     questionId: number;
     passageTitle: string;  // 어떤 지문에서 틀렸는지
     category: string;
+    errorCode?: ErrorCode;  // 학생이 고른 선택지에 붙어 있던 진단 코드
     question: string;
     options: string[];
     userAnswer: number;
@@ -41,12 +43,66 @@ export interface WrongAnswerRecord {
     rationale: string;
 }
 
+/** 제출 당시 서버 시험지와 응답. 선택한 이유나 서술 능력을 측정한 기록은 아니다. */
+export interface AssessmentResponseRecord {
+    questionId: number;
+    sourceIndex: number;
+    category: string;
+    question: string;
+    options: string[];
+    context?: Question['context'];
+    selectedAnswer: number | null;
+    correctAnswer: number;
+    outcome: 'CORRECT' | 'INCORRECT' | 'UNANSWERED';
+}
+
+export interface AssessmentResponseEvidence {
+    version: 'selected-responses-v1';
+    sources: { title: string; content: string }[];
+    responses: AssessmentResponseRecord[];
+}
+
+// --- 리포트 4수준 밴드 ---
+//
+// 백분율·백분위 표기는 쓰지 않는다. 문항 수가 적어 한 문항의 진폭이 너무 크고,
+// 또래와의 등수를 말하는 것이 이 검사의 목적도 아니다.
+// 절단점은 예비검사 뒤 재조정할 잠정값이다(isProvisional).
+export type BandLevel = 1 | 2 | 3 | 4;
+
+export interface DomainResult {
+    domain: string;        // '어휘력' | '기본 이해력' | '구조 이해력' | '고차 이해력'
+    correct: number;
+    total: number;
+    band: BandLevel | null; // 문항이 MIN_ITEMS_FOR_BAND 미만이면 null — 화면에 밴드를 내지 않는다
+}
+
+export interface ErrorPatternItem {
+    code: ErrorCode;
+    count: number;
+    isMain: boolean;       // ERROR_PATTERN_THRESHOLD 이상이면 '주요 오류 패턴'
+}
+
 export interface TestResult {
     totalScore: number;
     competencies: CompetencyData[];
-    level: string;
-    percentile: number;
+    level?: string; // 과거 기록 호환용
+    percentile?: number; // 과거 기록 호환용. 새 결과에서는 생성하지 않는다.
     generatedAt: string;
+    attemptId?: string;
+    scoringVersion?: string;
+    learningSessionId?: string;
+    formVersion?: string; // 서버가 고정한 시험지 내용의 SHA-256
+    gradeAtStart?: string;
+    gradeGroup?: GradeGroupType;
+    verifiedAt?: string; // 확정 시각 (표시는 보호된 결과 기록을 확인한 후에만 사용)
+    verification?: 'SERVER' | 'LEGACY'; // 화면에서 보호된 결과 기록과 연결한 상태
+    responseSummary?: { total: number; answered: number; correct: number; unanswered: number };
+    responseEvidence?: AssessmentResponseEvidence; // 새 제출부터 저장. 과거 기록을 현재 문항으로 복원하지 않는다.
+    // --- 아래 셋이 새 리포트의 본체다 ---
+    domains?: DomainResult[];          // 4대 영역별 밴드
+    errorPattern?: ErrorPatternItem[]; // 왜 틀렸는가
+    overallBand?: BandLevel;           // 종합 수준
+    isProvisional?: boolean;           // '잠정 기준' 표기 여부
     wrongAnswers?: WrongAnswerRecord[];
     prescription?: Prescription; // 처방 결과 추가
     teacherNote?: string; // 선생님이 남긴 월간 리포트용 코멘트 (상담 모드에서 작성)
@@ -61,7 +117,28 @@ export interface ConsultationRequest {
     academyId: string;
     status: ConsultationRequestStatus;
     requestedAt: string;
+    grade?: string;
+    contactPhone?: string;
+    message?: string;
+    preferredAcademyId?: string;
+    sharingConsentAt?: string;
+    assignedTeacherUid?: string;
+    assignedTeacherName?: string;
+    assignedAt?: string;
+    assignedBy?: string;
+    completedAt?: string;
+    completedBy?: string;
 }
+
+export interface ConsultationInput {
+    requestId: string;
+    contactPhone: string;
+    preferredAcademyId: string;
+    message: string;
+    sharingConsent: boolean;
+}
+
+export interface ConsultationAcademy { id: string; name: string; region: string; }
 
 // --- 운영 매뉴얼 (가맹사업 "구조화" 대응: 상황별 대응 문서) ---
 export type ManualCategory =
@@ -120,6 +197,18 @@ export interface Writing {
     teacherComment?: string; // 교사 최종 코멘트 (확인 완료 시)
     confirmedAt?: string;
     confirmedBy?: string;    // 확인한 교사 이름
+    confirmedByUid?: string;
+    confirmationVerified?: boolean; // 보호된 확인 기록 조회 후 계산하며 DB에는 저장하지 않음
+}
+
+export interface WritingConfirmation {
+    writingId: string;
+    studentUid: string;
+    academyId: string;
+    teacherUid: string;
+    teacherName: string;
+    comment: string;
+    confirmedAt: unknown; // 서버 Timestamp
 }
 
 // --- 진로·적성 리포트 (역량 + 글쓰기 + 독서 데이터 종합 — 4대 목적의 마지막 축) ---
@@ -187,6 +276,9 @@ export interface UserAccount {
     name: string;
     role: UserRole;          // 역할 추가 (기본값: STUDENT)
     academyId?: string;      // 소속 학원 ID (선생님/학생 공통)
+    requestedAcademyId?: string; // 가입 시 희망 지점, 접근 권한을 주지 않음
+    academyJoinCode?: string; // 최초 가입 검증용 코드
+    teacherApproval?: 'PENDING' | 'APPROVED' | 'REJECTED'; // 화면용 상태, 실제 권한은 별도 승인 기록으로 검증
     assignedTeacherId?: string; // 학생인 경우 담당 선생님 ID
     school: string;
     grade: string;
@@ -200,16 +292,33 @@ export interface UserAccount {
     parentPhone?: string; // 학부모 연락처
     program?: ProgramEnrollment; // 등록된 연간 성장 프로그램 (학생)
     careerReport?: CareerReport; // 최신 진로·적성 리포트
-    consentAgreedAt?: string; // 개인정보 수집·이용 및 AI 처리 동의 시각
+    consentAgreedAt?: string; // 표시한 범위의 개인정보 동의 시각
+    consentScope?: 'DIAGNOSTIC_V1'; // 첫 진단 계정: AI 학습 기능 이용 동의와 구분
+    consentVersion?: string;
+    guardianDeclaredAt?: string; // 보호자 자기 확인 시각; 본인·법정대리인 검증 기록이 아님
 }
+
+// 문항 난도 — 지문·차시 단위 난이도를 대체한다.
+// 한 차시 안에 기초 30% / 표준 45% / 심화 25%를 섞어야 상위권이 갈린다.
+export type QuestionLevel = '기초' | '표준' | '심화';
+
+// 오답 진단 코드 7종. 라벨과 학부모용 문구는 data/errorCodes.ts 참고.
+export type ErrorCode = 'E-01' | 'E-02' | 'E-03' | 'E-04' | 'E-05' | 'E-06' | 'E-07';
 
 export interface Question {
     id: number;
     category: '어휘력' | '사실적 이해' | '추론적 이해' | '비판적 이해' | '구조적 이해';
+    level?: QuestionLevel;
     question: string;
     options: string[];
     answer: number;
+    // options와 길이가 같은 배열. 정답 자리는 null, 오답 자리는 진단 코드.
+    // 리포트의 "왜 틀렸는가"가 이 값에서 나온다.
+    errorCodes?: (ErrorCode | null)[];
     rationale?: string; // AI가 생성한 출제 의도 및 해설
+    evidenceQuotes?: string[]; // 검토할 지문 원문 인용
+    categoryReason?: string;
+    optionRationales?: string[];
     // [New] 고급 문항 유형 (하위 호환성을 위해 Optional 처리)
     type?: 'UNDERLINE_INTENT' | 'BLANK_INFERENCE' | 'BOX_EXAMPLE' | 'SENTENCE_INSERTION' | 'NORMAL';
     context?: {
@@ -223,10 +332,10 @@ export interface Question {
 }
 
 export interface DiagnosticPassage {
+    assetId?: string;
     subject: string;
     title: string;
     content: string;
-    difficulty: '하' | '중' | '상';
     questions: Question[];
 }
 
@@ -239,6 +348,8 @@ export interface Asset extends DiagnosticPassage {
     createdAt: string;
     status: AssetStatus; // 후보(검토전), 승인(학습데이터), 반려
     feedback?: string; // 관리자 피드백
+    authoringVersion?: 'gachi-assessment-v1';
+    sourceSessionId?: string;
 }
 
 // --- 차시(Session) 기반 학습 관리 타입 ---
@@ -248,16 +359,17 @@ export interface LearningSession {
     sessionId: string;
     gradeGroup: GradeGroupType;
     title: string;       // 예: "1차시 - 기초 실력 다지기"
-    difficulty: '하' | '중' | '상';  // 난이도
     assetIds: string[];  // 4개의 Asset ID 목록
     status: LearningSessionStatus;
     createdAt: string;
+    authoringVersion?: 'gachi-assessment-v1';
+    contentHash?: string;
+    authoredPackage?: import('./assessmentAuthoring').AssessmentPackage;
 }
 
 export interface AdminConfig {
     gradeGroup: GradeGroupType;
     targetSubject: string;
-    difficulty: '하' | '중' | '상';
     countPerCategory: Record<string, number>;
     customInstruction?: string; // 관리자가 추가하는 세부 지침
     promptTemplates?: Record<string, string>; // 학년군별 커스텀 프롬프트 템플릿
@@ -266,7 +378,6 @@ export interface AdminConfig {
 export interface KnowledgeData {
     id: string;
     gradeGroup: GradeGroupType;
-    difficulty: '하' | '중' | '상';
     passage: string;
     sampleQuestions: Question[];
     createdAt: string;
@@ -279,7 +390,6 @@ export interface GradeCurriculumConfig {
         charCount: string;
         style: string;
         generateCount: number;
-        difficulty?: string;
         instruction?: string;
         basePrompt?: string;
     };

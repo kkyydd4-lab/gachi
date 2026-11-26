@@ -11,7 +11,7 @@ export interface QuestionLog {
     category: string;             // 역량 카테고리 (어휘력, 추론적 이해 등)
     userChoice: number | null;    // 유저가 선택한 답안 (null = 미응답)
     isCorrect: boolean;           // 정오표
-    timeSpent: number;            // 해당 문항 체류 시간 (밀리초)
+    timeSpent: number | null;     // 미측정은 null. 서버 확정 로그는 체류시간을 추정하지 않는다.
     timestamp: string;            // 문항 완료 시각 (ISO 문자열)
 }
 
@@ -20,6 +20,14 @@ export interface QuestionLog {
  * 한 번의 테스트 수행에 대한 모든 정보를 담는 최상위 구조
  */
 export interface TestSession {
+    // 브라우저 복구용 원본. Firebase 로그에는 전송하지 않는다.
+    delivery?: {
+        passages: import('./domain').DiagnosticPassage[];
+        learningSessionId: string;
+        gradeGroup: import('./domain').GradeGroupType;
+        deadlineAt: number;
+    };
+    pendingResult?: import('./domain').TestResult;
     sessionId: string;           // 고유 세션 ID
     userId: string;              // 유저 ID (Firebase auth uid)
     userInfo: {

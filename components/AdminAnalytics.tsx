@@ -134,7 +134,7 @@ const AdminAnalytics: React.FC<AdminAnalyticsProps> = ({ isVisible }) => {
                         <p className="text-xs text-amber-600 mt-1">
                             현재 {summary.totalQuestionLogs}개의 문항 응답이 수집되었습니다.
                             최소 30개 이상의 응답과 5회 이상의 세션이 쌓이면 정확한 난이도 분석이 적용됩니다.
-                            그 전까지는 관리자가 설정한 기본 난이도(상/중/하)를 사용합니다.
+                            그 전까지의 난이도 표시는 참고용입니다.
                         </p>
                     </div>
                 </div>

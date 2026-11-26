@@ -1,167 +1,196 @@
 rules_version = '2';
-
-// 이 프로젝트에는 이전까지 Firestore 보안 규칙이 전혀 버전관리되지 않았음.
-// 클라이언트가 academyId로 서버 사이드 필터링 쿼리를 하더라도(services/api.ts의
-// AuthService.getUsersByAcademy), 이 규칙 파일이 없으면 누구든 Firebase SDK로
-// users 컬렉션 전체를 직접 읽어갈 수 있음 — 실제 접근 제어는 이 파일이 담당한다.
-//
-// 배포 방법: firebase deploy --only firestore:rules
-// (firebase-tools 설치 및 `firebase use <project-id>` 로 프로젝트 연결 필요)
-
 service cloud.firestore {
   match /databases/{database}/documents {
-
-    function isSignedIn() {
-      return request.auth != null;
+    function signedIn() { return request.auth != null; }
+    function profile() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function hasProfile() { return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)); }
+    function admin() { return hasProfile() && profile().get('role', '') == 'ADMIN'; }
+    function student() { return hasProfile() && profile().get('role', '') == 'STUDENT'; }
+    function teacher(academyId) {
+      return hasProfile() && academyId is string && academyId != ''
+        && profile().get('role', '') == 'TEACHER' && profile().get('academyId', '') == academyId
+        && exists(/databases/$(database)/documents/academies/$(academyId))
+        && exists(/databases/$(database)/documents/teacher_approvals/$(request.auth.uid))
+        && get(/databases/$(database)/documents/teacher_approvals/$(request.auth.uid)).data.active == true
+        && get(/databases/$(database)/documents/teacher_approvals/$(request.auth.uid)).data.academyId == academyId;
     }
-
-    // 호출자 자신의 users 문서 (role/academyId 판단용)
-    function callerProfile() {
-      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    function director(academyId) { return teacher(academyId) && profile().get('isAcademyAdmin', false) == true; }
+    function ownStudent(uid) { return student() && request.auth.uid == uid; }
+    function studentAcademy(uid, academyId) {
+      return exists(/databases/$(database)/documents/users/$(uid))
+        && get(/databases/$(database)/documents/users/$(uid)).data.role == 'STUDENT'
+        && get(/databases/$(database)/documents/users/$(uid)).data.get('academyId', '') == academyId;
     }
-
-    function isAdmin() {
-      return isSignedIn() && callerProfile().role == 'ADMIN';
+    function validJoin(academyId, code) {
+      return code is string && code != ''
+        && exists(/databases/$(database)/documents/academy_join_codes/$(code))
+        && get(/databases/$(database)/documents/academy_join_codes/$(code)).data.active == true
+        && get(/databases/$(database)/documents/academy_join_codes/$(code)).data.academyId == academyId
+        && exists(/databases/$(database)/documents/academies/$(academyId));
     }
-
-    // ⚠️ 빈 문자열('')을 반드시 제외할 것.
-    //    학생이 학원 코드 없이 가입하거나 관리자가 "소속 없음"으로 지정하면 academyId가 ''이 되는데,
-    //    존재 여부만 검사하면 소속 없는 교사('')가 소속 없는 학생 전원을 열람할 수 있다.
-    function isTeacherOfAcademy(academyId) {
-      return isSignedIn()
-        && academyId is string
-        && academyId != ''
-        && callerProfile().role == 'TEACHER'
-        && callerProfile().academyId == academyId;
-    }
-
-    // 원장(학원 관리자): 해당 학원 소속 + isAcademyAdmin 플래그
-    function isDirectorOfAcademy(academyId) {
-      return isTeacherOfAcademy(academyId) && callerProfile().isAcademyAdmin == true;
-    }
-
-    // --- users: 학생/선생님/관리자 프로필 ---
-    match /users/{userId} {
-      allow read: if isSignedIn() && (
-        request.auth.uid == userId ||
-        isAdmin() ||
-        isTeacherOfAcademy(resource.data.get('academyId', ''))
+    function assignedTeacherValid(uid, academyId) {
+      return uid == '' || (
+        exists(/databases/$(database)/documents/users/$(uid))
+        && get(/databases/$(database)/documents/users/$(uid)).data.role == 'TEACHER'
+        && get(/databases/$(database)/documents/users/$(uid)).data.get('academyId', '') == academyId
+        && exists(/databases/$(database)/documents/teacher_approvals/$(uid))
+        && get(/databases/$(database)/documents/teacher_approvals/$(uid)).data.active == true
+        && get(/databases/$(database)/documents/teacher_approvals/$(uid)).data.academyId == academyId
       );
-      // 본인 uid로만 최초 생성 가능 (가입 흐름)
-      // ⚠️ role 에스컬레이션 차단: 가입으로는 STUDENT/TEACHER만 가능하며
-      //    원장 플래그(isAcademyAdmin)도 스스로 부여할 수 없다. ADMIN은 관리자만 생성.
-      allow create: if isSignedIn() && request.auth.uid == userId
-        && request.resource.data.role in ['STUDENT', 'TEACHER']
-        && request.resource.data.get('isAcademyAdmin', false) != true;
-      // 본인, 관리자, 또는 같은 학원의 원장(등록 과정 관리 등)만 수정 가능
-      // 관리자가 아니면 role/isAcademyAdmin은 기존 값에서 바꿀 수 없다.
-      allow update: if isSignedIn() && (
-        isAdmin() ||
-        (
-          (request.auth.uid == userId || isDirectorOfAcademy(resource.data.get('academyId', '')))
-          && request.resource.data.role == resource.data.role
-          && request.resource.data.get('isAcademyAdmin', false) == resource.data.get('isAcademyAdmin', false)
-        )
-      );
-      allow delete: if isAdmin();
     }
-
-    // --- academies: 가입 화면(로그인 전)에서 코드 검증에 필요하므로 공개 읽기 ---
-    // 문서에는 학원명/지역/가입코드만 있고, 코드 자체가 배포용 값이라 민감도 낮음
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || admin()
+        || (resource.data.role == 'STUDENT' && teacher(resource.data.get('academyId', '')))
+        || director(resource.data.get('academyId', '')));
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['id', 'name', 'role', 'school', 'grade', 'phone', 'parentPhone',
+          'signupDate', 'consentAgreedAt', 'academyJoinCode', 'isAcademyAdmin', 'academyId', 'requestedAcademyId', 'teacherApproval',
+          'consentScope', 'consentVersion', 'guardianDeclaredAt'])
+        && request.resource.data.get('isAcademyAdmin', false) == false
+        && (!request.resource.data.keys().hasAny(['consentScope', 'consentVersion', 'guardianDeclaredAt'])
+          || (request.resource.data.role == 'STUDENT' && request.resource.data.consentScope == 'DIAGNOSTIC_V1'
+            && request.resource.data.consentVersion is string && request.resource.data.consentVersion.size() > 0
+            && request.resource.data.guardianDeclaredAt is string && request.resource.data.guardianDeclaredAt.size() > 0
+            && request.resource.data.consentAgreedAt is string && request.resource.data.consentAgreedAt.size() > 0))
+        && (
+          (request.resource.data.role == 'STUDENT'
+            && !request.resource.data.keys().hasAny(['teacherApproval', 'requestedAcademyId'])
+            && (request.resource.data.get('academyId', '') == ''
+              || validJoin(request.resource.data.academyId, request.resource.data.get('academyJoinCode', ''))))
+          || (request.resource.data.role == 'TEACHER' && request.resource.data.get('academyId', '') == ''
+            && request.resource.data.teacherApproval == 'PENDING'
+            && validJoin(request.resource.data.requestedAcademyId, request.resource.data.get('academyJoinCode', '')))
+        );
+      allow update: if (admin() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['testResult', 'testHistory'])) || (
+        signedIn() && request.auth.uid == uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(
+          ['name', 'school', 'grade', 'phone', 'parentPhone', 'careerReport', 'consentAgreedAt'])
+        && (student() || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['careerReport']))
+      ) || (
+        resource.data.role == 'STUDENT' && (admin() || teacher(resource.data.get('academyId', '')))
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['testResult'])
+        && request.resource.data.testResult is map && resource.data.get('testResult', {}) is map
+        && request.resource.data.testResult.diff(resource.data.get('testResult', {})).affectedKeys().hasOnly(['teacherNote'])
+        && request.resource.data.testResult.teacherNote is string && request.resource.data.testResult.teacherNote.size() <= 5000
+      ) || (
+        resource.data.role == 'STUDENT' && director(resource.data.get('academyId', ''))
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'school', 'grade', 'phone', 'parentPhone', 'program', 'assignedTeacherId'])
+        && assignedTeacherValid(request.resource.data.get('assignedTeacherId', ''), resource.data.get('academyId', ''))
+      );
+      allow delete: if admin();
+    }
+    match /teacher_approvals/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || admin() || director(resource.data.academyId));
+      allow create, update: if admin()
+        && request.resource.data.keys().hasOnly(['academyId', 'active', 'approvedBy', 'approvedAt'])
+        && request.resource.data.active == true && request.resource.data.approvedBy == request.auth.uid
+        && request.resource.data.approvedAt == request.time
+        && request.resource.data.academyId is string && request.resource.data.academyId != ''
+        && exists(/databases/$(database)/documents/academies/$(request.resource.data.academyId));
+      allow delete: if admin();
+    }
     match /academies/{academyId} {
-      allow read: if true;
-      allow write: if isAdmin();
+      allow read: if admin() || teacher(academyId);
+      allow write: if admin();
     }
-
-    // --- assets / curriculum_configs / learning_sessions: 콘텐츠, 관리자만 쓰기 ---
-    match /assets/{assetId} {
-      allow read: if isSignedIn();
-      allow write: if isAdmin();
+    // 입력한 가입 코드의 단건 조회만 공개하며 전체 코드 열거는 금지한다.
+    match /academy_join_codes/{code} {
+      allow get: if true;
+      allow list: if admin();
+      allow create, update: if admin()
+        && request.resource.data.keys().hasOnly(['academyId', 'name', 'region', 'active'])
+        && request.resource.data.academyId is string && request.resource.data.name is string
+        && request.resource.data.region is string && request.resource.data.active is bool;
+      allow delete: if admin();
     }
-
-    match /curriculum_configs/{configId} {
-      allow read: if isSignedIn();
-      allow write: if isAdmin();
+    match /assets/{id} {
+      allow read: if admin() || teacher(profile().get('academyId', ''));
+      allow create: if admin() && !request.resource.data.keys().hasAny(['authoringVersion', 'sourceSessionId']);
+      allow update: if admin() && !resource.data.keys().hasAny(['authoringVersion', 'sourceSessionId'])
+        && !request.resource.data.keys().hasAny(['authoringVersion', 'sourceSessionId']);
+      allow delete: if admin() && !resource.data.keys().hasAny(['authoringVersion', 'sourceSessionId']);
     }
-
-    match /learning_sessions/{sessionId} {
-      allow read: if isSignedIn();
-      allow write: if isAdmin();
+    match /curriculum_configs/{id} { allow read: if student() || admin() || teacher(profile().get('academyId', '')); allow write: if admin(); }
+    match /learning_sessions/{id} {
+      allow read: if admin() || teacher(profile().get('academyId', ''));
+      allow create: if admin() && !request.resource.data.keys().hasAny(['authoringVersion', 'authoredPackage', 'contentHash', 'reviewRecord']);
+      allow update: if admin() && !resource.data.keys().hasAny(['authoringVersion', 'authoredPackage', 'contentHash', 'reviewRecord'])
+        && !request.resource.data.keys().hasAny(['authoringVersion', 'authoredPackage', 'contentHash', 'reviewRecord']);
+      allow delete: if admin() && !resource.data.keys().hasAny(['authoringVersion', 'authoredPackage', 'contentHash', 'reviewRecord']);
     }
-
-    // --- test_sessions: 진단 세션 로그, 본인/관리자만 접근 ---
-    // userId 필드는 반드시 Firebase auth uid로 저장 (클라이언트도 uid로 통일됨)
-    match /test_sessions/{sessionId} {
-      allow read: if isSignedIn() && (isAdmin() || resource.data.userId == request.auth.uid);
-      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
-      allow update: if isSignedIn() && (isAdmin() || resource.data.userId == request.auth.uid);
-      allow delete: if isAdmin();
+    match /assessment_authoring_requests/{id} { allow read, write: if false; }
+    match /config/{id} { allow read: if student() || admin() || teacher(profile().get('academyId', '')); allow write: if admin(); }
+    match /test_sessions/{id} {
+      allow read: if signedIn() && (admin() || (student() && resource.data.userId == request.auth.uid));
+      allow write: if false; // 서버가 확정한 정오·점수 로그만 보존한다.
     }
-
-    // --- config: 관리자 설정 문서 ---
-    match /config/{configId} {
-      allow read: if isSignedIn();
-      allow write: if isAdmin();
+    match /assessment_attempts/{id} { allow read, write: if false; } // 정답·원본·마감·답안은 서버 전용
+    match /assessment_states/{uid} { allow read, write: if false; }
+    match /short_response_tasks/{id} { allow read, write: if false; } // 지문 검토·과제 연결은 본부 서버 처리
+    match /assessment_short_responses/{id} { allow read, write: if false; } // 원문·교사 확인은 권한을 검증한 서버 처리
+    match /assessment_results/{id} {
+      allow read: if admin() || (hasProfile() && resource.data.userId == request.auth.uid) || teacher(resource.data.academyId);
+      allow write: if false;
     }
-
-    // --- teacher_quality_checks: 교사 수업 품질 점검 (관리자가 작성, 본인 교사와 소속 학원 원장이 열람) ---
-    match /teacher_quality_checks/{checkId} {
-      allow read: if isSignedIn() && (
-        isAdmin() ||
-        resource.data.teacherUid == request.auth.uid ||
-        isDirectorOfAcademy(resource.data.academyId)
+    match /teacher_quality_checks/{id} {
+      allow read: if admin() || (teacher(resource.data.academyId)
+        && (resource.data.teacherUid == request.auth.uid || director(resource.data.academyId)));
+      allow write: if admin();
+    }
+    function confirmedWriting(id, data) {
+      let confirmation = getAfter(/databases/$(database)/documents/writing_confirmations/$(id)).data;
+      return data.status == 'TEACHER_CONFIRMED' && data.confirmedByUid == request.auth.uid
+        && data.teacherComment is string && data.teacherComment.size() > 0 && data.teacherComment.size() <= 5000
+        && confirmation.teacherUid == request.auth.uid && confirmation.comment == data.teacherComment
+        && confirmation.studentUid == data.studentUid && confirmation.academyId == data.academyId
+        && confirmation.confirmedAt == request.time;
+    }
+    match /writings/{id} {
+      allow read: if admin() || (signedIn() && resource.data.studentUid == request.auth.uid) || teacher(resource.data.academyId);
+      allow create: if ownStudent(request.resource.data.studentUid)
+        && profile().get('consentScope', '') != 'DIAGNOSTIC_V1'
+        && studentAcademy(request.auth.uid, request.resource.data.academyId)
+        && request.resource.data.id == id && request.resource.data.status == 'SUBMITTED'
+        && request.resource.data.keys().hasOnly(['id', 'studentUid', 'studentName', 'academyId', 'gradeGroup', 'title', 'content', 'genre', 'submittedAt', 'status', 'imageUrls']);
+      allow update: if admin() || (
+        ownStudent(resource.data.studentUid) && resource.data.status != 'TEACHER_CONFIRMED'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['aiReview', 'status'])
+        && request.resource.data.status == 'AI_REVIEWED' && request.resource.data.aiReview is map
+      ) || (
+        teacher(resource.data.academyId) && studentAcademy(resource.data.studentUid, resource.data.academyId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'teacherComment', 'confirmedAt', 'confirmedBy', 'confirmedByUid'])
+        && confirmedWriting(id, request.resource.data)
       );
-      allow write: if isAdmin();
+      allow delete: if admin();
     }
-
-    // --- writings: 학생 글 (본인 작성, AI 분석 결과는 본인이 저장, 교사가 확인 코멘트) ---
-    match /writings/{writingId} {
-      allow read: if isSignedIn() && (
-        isAdmin() ||
-        resource.data.studentUid == request.auth.uid ||
-        isTeacherOfAcademy(resource.data.academyId)
-      );
-      allow create: if isSignedIn() && request.resource.data.studentUid == request.auth.uid;
-      allow update: if isSignedIn() && (
-        isAdmin() ||
-        resource.data.studentUid == request.auth.uid ||
-        isTeacherOfAcademy(resource.data.academyId)
-      );
-      allow delete: if isAdmin();
+    match /writing_confirmations/{id} {
+      allow read: if admin() || (signedIn() && resource.data.studentUid == request.auth.uid) || teacher(resource.data.academyId);
+      allow create, update: if (admin() || teacher(request.resource.data.academyId))
+        && request.resource.data.keys().hasOnly(['writingId', 'studentUid', 'academyId', 'teacherUid', 'teacherName', 'comment', 'confirmedAt'])
+        && request.resource.data.writingId == id && request.resource.data.teacherUid == request.auth.uid
+        && request.resource.data.teacherName == profile().name && request.resource.data.confirmedAt == request.time
+        && request.resource.data.comment is string && request.resource.data.comment.size() > 0 && request.resource.data.comment.size() <= 5000
+        && getAfter(/databases/$(database)/documents/writings/$(id)).data.studentUid == request.resource.data.studentUid
+        && getAfter(/databases/$(database)/documents/writings/$(id)).data.academyId == request.resource.data.academyId
+        && getAfter(/databases/$(database)/documents/writings/$(id)).data.confirmedByUid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/writings/$(id)).data.teacherComment == request.resource.data.comment
+        && getAfter(/databases/$(database)/documents/writings/$(id)).data.status == 'TEACHER_CONFIRMED';
+      allow delete: if admin();
     }
-
-    // --- reading_logs: 독서 이력 (학생 본인이 기록, 교사는 열람) ---
-    match /reading_logs/{logId} {
-      allow read: if isSignedIn() && (
-        isAdmin() ||
-        resource.data.studentUid == request.auth.uid ||
-        isTeacherOfAcademy(resource.data.academyId)
-      );
-      allow create: if isSignedIn() && request.resource.data.studentUid == request.auth.uid;
-      allow update, delete: if isSignedIn() && (isAdmin() || resource.data.studentUid == request.auth.uid);
+    match /reading_logs/{id} {
+      allow read: if admin() || (signedIn() && resource.data.studentUid == request.auth.uid) || teacher(resource.data.academyId);
+      allow create: if ownStudent(request.resource.data.studentUid) && profile().get('consentScope', '') != 'DIAGNOSTIC_V1' && request.resource.data.id == id
+        && studentAcademy(request.auth.uid, request.resource.data.academyId);
+      allow update: if admin() || (ownStudent(resource.data.studentUid)
+        && request.resource.data.studentUid == resource.data.studentUid && request.resource.data.academyId == resource.data.academyId);
+      allow delete: if admin() || ownStudent(resource.data.studentUid);
     }
-
-    // --- manuals: 가맹 운영 매뉴얼 (본사가 작성, 선생님/원장이 열람) ---
-    match /manuals/{manualId} {
-      allow read: if isSignedIn() && (isAdmin() || callerProfile().role == 'TEACHER');
-      allow write: if isAdmin();
+    match /manuals/{id} { allow read: if admin() || teacher(profile().get('academyId', '')); allow write: if admin(); }
+    match /consultation_requests/{id} {
+      allow read: if admin() || ownStudent(resource.data.studentUid) || teacher(resource.data.academyId);
+      allow write: if false; // 접수·배정·완료는 인증된 서버에서 권한과 중복을 확인한다.
     }
-
-    // --- consultation_requests: 학생/학부모의 상담 신청 ---
-    match /consultation_requests/{requestId} {
-      allow read: if isSignedIn() && (
-        isAdmin() ||
-        isTeacherOfAcademy(resource.data.academyId) ||
-        resource.data.studentUid == request.auth.uid
-      );
-      allow create: if isSignedIn() && request.resource.data.studentUid == request.auth.uid;
-      allow update: if isSignedIn() && (isAdmin() || isTeacherOfAcademy(resource.data.academyId));
-      allow delete: if isAdmin();
-    }
-
-    // 그 외 컬렉션은 기본 차단
-    match /{document=**} {
-      allow read, write: if false;
-    }
+    match /consultation_states/{uid} { allow read, write: if false; }
+    match /{document=**} { allow read, write: if false; }
   }
 }

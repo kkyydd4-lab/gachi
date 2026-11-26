@@ -1,4 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
+import ShortResponseSetup from './ShortResponseSetup';
+import AssessmentAuthoringPanel from './AssessmentAuthoringPanel';
 import { renderPassageContent } from '../../utils/renderPassageContent';
 import { Asset, AdminConfig, GradeGroupType, LearningSession, LearningSessionStatus } from '../../types';
 
@@ -23,6 +25,7 @@ const compareSessions = (a: LearningSession, b: LearningSession): number =>
 interface ReviewTabProps {
     config: AdminConfig;
     filteredAssets: Asset[];
+    allAssets?: Asset[];
     filterStatus: 'ALL' | 'CANDIDATE' | 'APPROVED' | 'REJECTED';
     setFilterStatus: (status: 'ALL' | 'CANDIDATE' | 'APPROVED' | 'REJECTED') => void;
     updateAssetStatus: (assetId: string, status: Asset['status']) => void;
@@ -32,11 +35,13 @@ interface ReviewTabProps {
     updateLearningSessionStatus: (sessionId: string, status: LearningSessionStatus) => void;
     deleteLearningSession: (sessionId: string) => void;
     updateAsset?: (asset: Asset) => void;
+    onAuthoringChanged?: () => void;
 }
 
 const ReviewTab: React.FC<ReviewTabProps> = ({
     config,
     filteredAssets,
+    allAssets,
     filterStatus,
     setFilterStatus,
     updateAssetStatus,
@@ -45,10 +50,14 @@ const ReviewTab: React.FC<ReviewTabProps> = ({
     learningSessions,
     updateLearningSessionStatus,
     deleteLearningSession,
-    updateAsset
+    updateAsset,
+    onAuthoringChanged
 }) => {
     const [selectedAsset, setSelectedAsset] = useState<Asset | null>(null);
     const [gradeFilter, setGradeFilter] = useState<'ALL' | GradeGroupType>('ALL');
+    const [authoringSessionId, setAuthoringSessionId] = useState<string | undefined>();
+    const [authoringNewKey, setAuthoringNewKey] = useState(0);
+    const authoringTop = useRef<HTMLDivElement>(null);
 
     const matchesStatus = (s: LearningSession) =>
         filterStatus === 'ALL' ||
@@ -88,11 +97,13 @@ const ReviewTab: React.FC<ReviewTabProps> = ({
     };
 
     const getSessionAssets = (session: LearningSession) => {
-        return session.assetIds.map(id => filteredAssets.find(a => a.assetId === id)).filter(Boolean) as Asset[];
+        return session.assetIds.map(id => (allAssets || filteredAssets).find(a => a.assetId === id)).filter(Boolean) as Asset[];
     };
 
     return (
         <div className="space-y-6">
+            <div ref={authoringTop} className="flex flex-wrap items-center gap-3"><button type="button" onClick={() => { setAuthoringSessionId(undefined); setAuthoringNewKey(key => key + 1); }} className="text-sm font-bold underline">새 GPT 초안 가져오기</button>{authoringSessionId && <span className="text-sm text-gray-500">선택한 원본을 검토합니다. 수정은 새 버전으로 저장합니다.</span>}</div>
+            <div key={authoringSessionId || `new-${authoringNewKey}`}><AssessmentAuthoringPanel sessionId={authoringSessionId} onChanged={result => { setFilterStatus(result.session.status === 'APPROVED' ? 'APPROVED' : result.session.status === 'ARCHIVED' ? 'REJECTED' : 'CANDIDATE'); onAuthoringChanged?.(); }} /></div>
             <div className="bg-secondary/10 p-6 rounded-[2rem] flex flex-col md:flex-row justify-between items-center gap-4">
                 <div>
                     <h3 className="text-secondary font-black text-xl flex items-center gap-2">
@@ -139,13 +150,13 @@ const ReviewTab: React.FC<ReviewTabProps> = ({
                     </span>
                 </div>
 
-                {filterStatus === 'REJECTED' && filteredAssets.length > 0 && (
+                {filterStatus === 'REJECTED' && filteredAssets.some(asset => !asset.authoringVersion) && (
                     <button
                         onClick={bulkDeleteRejected}
                         className="flex items-center gap-1 text-xs font-bold text-red-500 hover:bg-red-50 px-3 py-1.5 rounded-lg border border-red-200 transition-colors shrink-0"
                     >
                         <span className="material-symbols-outlined text-sm">delete_forever</span>
-                        반려 문항 전체 삭제
+                        기존 방식 반려 문항 삭제
                     </button>
                 )}
             </div>
@@ -183,6 +194,7 @@ const ReviewTab: React.FC<ReviewTabProps> = ({
                                         }
                                     }}
                                     onOpenAssetDetail={setSelectedAsset}
+                                    onOpenAuthoring={() => { setAuthoringSessionId(session.sessionId); authoringTop.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' }); }}
                                 />
                             ))}
                         </div>
@@ -268,7 +280,7 @@ const ReviewDetailModal: React.FC<ReviewDetailModalProps> = ({
                         )}
                     </div>
                     <div className="flex gap-2">
-                        {updateAsset && (
+                        {updateAsset && !asset.authoringVersion && (
                             <button
                                 onClick={() => isEditing ? handleSave() : setIsEditing(true)}
                                 className={`p-2 rounded-full transition-all ${isEditing ? 'bg-green-500 text-white hover:bg-green-600' : 'bg-white/10 text-white hover:bg-white/20'}`}
@@ -401,7 +413,7 @@ const ReviewDetailModal: React.FC<ReviewDetailModalProps> = ({
                 <div className="p-6 border-t border-gray-100 flex justify-between items-center bg-gray-50">
                     <p className="text-xs text-gray-400">생성일: {new Date(asset.createdAt).toLocaleString('ko-KR')}</p>
                     <div className="flex gap-2">
-                        {asset.status !== 'APPROVED' && (
+                        {!asset.authoringVersion && asset.status !== 'APPROVED' && (
                             <button
                                 onClick={() => {
                                     if (isEditing) handleSave();
@@ -434,7 +446,8 @@ const SessionCard: React.FC<{
     onUpdateStatus: (status: LearningSessionStatus) => void;
     onDeleteSession: () => void;
     onOpenAssetDetail: (asset: Asset) => void;
-}> = ({ session, assets, onUpdateStatus, onDeleteSession, onOpenAssetDetail }) => {
+    onOpenAuthoring?: () => void;
+}> = ({ session, assets, onUpdateStatus, onDeleteSession, onOpenAssetDetail, onOpenAuthoring }) => {
     return (
         <div className="bg-white rounded-[2rem] p-8 border-2 border-gray-100 shadow-sm hover:shadow-md transition-all">
             <div className="flex justify-between items-center mb-6">
@@ -456,7 +469,7 @@ const SessionCard: React.FC<{
                         <span className="material-symbols-outlined text-base">print</span>
                         인쇄
                     </a>
-                    {session.status !== 'APPROVED' && (
+                    {session.authoringVersion ? <button type="button" onClick={onOpenAuthoring} className="px-5 py-2 rounded-xl text-sm font-bold bg-primary text-white">원본 편집·검토</button> : session.status !== 'APPROVED' && (
                         <button
                             onClick={() => onUpdateStatus('APPROVED')}
                             className="px-6 py-2 rounded-xl text-sm font-black bg-primary text-white hover:brightness-105 transition-all"
@@ -464,7 +477,7 @@ const SessionCard: React.FC<{
                             차시 일괄 승인
                         </button>
                     )}
-                    {session.status !== 'ARCHIVED' ? (
+                    {!session.authoringVersion && (session.status !== 'ARCHIVED' ? (
                         <button
                             onClick={() => onUpdateStatus('ARCHIVED')}
                             className="px-6 py-2 rounded-xl text-sm font-black bg-red-50 text-red-500 hover:bg-red-100 transition-all border border-red-200"
@@ -478,10 +491,11 @@ const SessionCard: React.FC<{
                         >
                             차시 영구 삭제
                         </button>
-                    )}
+                    ))}
                 </div>
             </div>
 
+            {!session.authoringVersion && session.gradeGroup === '초등 중학년' && session.status === 'APPROVED' && <ShortResponseSetup sessionId={session.sessionId} />}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
                 {assets.length > 0 ? (
                     assets.map(asset => (

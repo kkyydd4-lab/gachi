@@ -113,7 +113,7 @@ const WritingView: React.FC<WritingViewProps> = ({ user, onBack }) => {
         setAnalyzingId(writing.id);
         try {
             const review = await generateWritingReview(writing);
-            await WritingService.attachAiReview(writing.id, review);
+            if (!await WritingService.attachAiReview(writing.id, review)) throw new Error('분석 초안을 저장하지 못했습니다.');
             const updated = { ...writing, aiReview: review, status: 'AI_REVIEWED' as const };
             setWritings(prev => prev.map(w => (w.id === writing.id ? updated : w)));
             setSelected(prev => (prev?.id === writing.id ? updated : prev));
@@ -153,7 +153,7 @@ const WritingView: React.FC<WritingViewProps> = ({ user, onBack }) => {
             id: writingId,
             studentUid: user.uid,
             studentName: user.name,
-            academyId: user.academyId || 'UNASSIGNED',
+            academyId: user.academyId || '',
             gradeGroup: determineGradeGroup(user.grade || ''),
             title: title.trim(),
             content: content.trim(),

@@ -37,10 +37,6 @@ const AdminHeader: React.FC<AdminHeaderProps> = ({
                         <span className="material-symbols-outlined text-sm mr-1 align-middle">dashboard</span>
                         대시보드
                     </button>
-                    <button data-tab="generate" onClick={() => setTab('generate')} className={`px-4 py-2 rounded-xl text-sm font-bold transition-all whitespace-nowrap ${tab === 'generate' ? 'bg-primary text-white shadow-lg' : 'text-white/60 hover:text-white hover:bg-white/10'}`}>
-                        <span className="material-symbols-outlined text-sm mr-1 align-middle">auto_fix_high</span>
-                        문항 생성
-                    </button>
                     <button onClick={() => setTab('review')} className={`px-4 py-2 rounded-xl text-sm font-bold transition-all whitespace-nowrap ${tab === 'review' ? 'bg-secondary text-white shadow-lg' : 'text-white/60 hover:text-white hover:bg-white/10'}`}>
                         <span className="material-symbols-outlined text-sm mr-1 align-middle">fact_check</span>
                         문항 검토
@@ -49,7 +45,11 @@ const AdminHeader: React.FC<AdminHeaderProps> = ({
                         <span className="material-symbols-outlined text-sm mr-1 align-middle">analytics</span>
                         분석
                     </button>
+                    <button onClick={() => setTab('shortResponses')} className={`px-4 py-2 rounded-xl text-sm font-bold whitespace-nowrap ${tab === 'shortResponses' ? 'bg-secondary text-white' : 'text-white/60 hover:bg-white/10'}`}>서술형 확인</button>
                     <div className="flex-1"></div>
+                    <button onClick={() => setTab('consultations')} className={`px-4 py-2 rounded-xl text-sm font-bold transition-all whitespace-nowrap ${tab === 'consultations' ? 'bg-secondary text-white' : 'text-white/60 hover:bg-white/10'}`}>
+                        상담 접수
+                    </button>
                     <button onClick={() => setTab('users')} className={`px-4 py-2 rounded-xl text-sm font-bold transition-all whitespace-nowrap ${tab === 'users' ? 'bg-gray-600 text-white shadow-lg' : 'text-white/40 hover:text-white hover:bg-white/10'}`}>
                         회원
                     </button>

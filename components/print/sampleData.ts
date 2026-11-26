@@ -9,7 +9,6 @@ export const SAMPLE_SESSION: LearningSession = {
     sessionId: 'sample',
     gradeGroup: '초등 중학년',
     title: '초등 중학년 샘플 차시',
-    difficulty: '중',
     assetIds: ['sample-1', 'sample-2'],
     status: 'APPROVED',
     createdAt: '2026-08-01T00:00:00.000Z',
@@ -21,7 +20,6 @@ export const SAMPLE_ASSETS: Asset[] = [
         gradeGroup: '초등 중학년',
         subject: '식물의 한살이',
         title: '씨앗에서 열매까지',
-        difficulty: '중',
         status: 'APPROVED',
         createdAt: '2026-08-01T00:00:00.000Z',
         content: `봄이 되면 농부들은 밭에 씨앗을 뿌립니다. 작고 딱딱한 씨앗 속에는 앞으로 자라날 어린싹이 숨어 있습니다. 씨앗은 물과 알맞은 온도가 있어야 비로소 싹을 틔웁니다. 그래서 농부들은 씨를 뿌린 뒤 흙이 마르지 않도록 물을 자주 줍니다.
@@ -73,7 +71,6 @@ export const SAMPLE_ASSETS: Asset[] = [
         gradeGroup: '초등 중학년',
         subject: '용돈 아껴 쓰기',
         title: '내 용돈, 어떻게 쓸까',
-        difficulty: '중',
         status: 'APPROVED',
         createdAt: '2026-08-01T00:00:00.000Z',
         content: `수민이는 매달 첫째 날에 용돈을 받습니다. 그런데 늘 열흘도 지나지 않아 용돈이 바닥나곤 했습니다. 문구점에서 예쁜 스티커를 보면 그냥 지나치지 못했고, 친구들과 편의점에 갈 때마다 간식을 샀기 때문입니다.

@@ -45,7 +45,6 @@ export const useConfig = () => {
             return config || {
                 gradeGroup: '초등 중학년' as GradeGroupType,
                 targetSubject: '종합(인문+사회+과학+예술)',
-                difficulty: '중',
                 countPerCategory: {},
                 promptTemplates: {}
             } as AdminConfig;
@@ -91,7 +90,10 @@ export const useDeleteUser = () => {
 export const useUpdateUser = () => {
     const queryClient = useQueryClient();
     return useMutation({
-        mutationFn: (user: UserAccount) => AuthService.updateUser(user),
+        mutationFn: async (user: UserAccount) => {
+            if (!await AuthService.updateUser(user)) throw new Error('사용자 수정 또는 승인 저장에 실패했습니다.');
+            return true;
+        },
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: QUERY_KEYS.users });
         },
@@ -123,6 +125,7 @@ export const useConsultationRequests = () => {
     return useQuery({
         queryKey: QUERY_KEYS.consultationRequests,
         queryFn: () => ConsultationService.getAllRequests(),
+        refetchInterval: 30_000,
     });
 };
 

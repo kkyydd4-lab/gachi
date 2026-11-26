@@ -2,6 +2,7 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 // Vercel의 Node ESM 런타임은 상대 경로 import에 확장자를 요구한다 (.js가 컴파일된 _lib/generate.ts로 매핑됨)
 import { runGeneration, toCleanErrorMessage } from './_lib/generate.js';
 import { verifyFirebaseToken } from './_lib/verifyAuth.js';
+import { checkAccountAccess } from './_lib/checkAccountAccess.js';
 
 const FIREBASE_PROJECT_ID = process.env.VITE_FIREBASE_PROJECT_ID || 'gachiic';
 
@@ -17,6 +18,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const user = await verifyFirebaseToken(req.headers.authorization, FIREBASE_PROJECT_ID);
   if (!user) {
     return res.status(401).json({ error: '로그인이 필요합니다.' });
+  }
+  const access = await checkAccountAccess(user.uid, req.headers.authorization, FIREBASE_PROJECT_ID);
+  if (access !== 'ALLOWED') {
+    return res.status(access === 'DENIED' ? 403 : 503).json({ error: access === 'DENIED'
+      ? '계정 이용 권한이 없습니다. 교사는 본부 승인 후 이용해주세요.' : '이용 권한을 확인하지 못했습니다. 잠시 후 다시 시도해주세요.' });
   }
 
   const { prompt, options = {}, images = [] } = req.body;

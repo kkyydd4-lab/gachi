@@ -29,7 +29,7 @@ interface AcademyStats {
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 
-const buildStats = (academies: Academy[], users: UserAccount[], requests: ConsultationRequest[], qualityChecks: TeacherQualityCheck[]): AcademyStats[] => {
+export const buildStats = (academies: Academy[], users: UserAccount[], requests: ConsultationRequest[], qualityChecks: TeacherQualityCheck[]): AcademyStats[] => {
     // 학생/선생님을 소속 학원 코드(id)별로 그룹화. academyId가 없거나 등록된 학원과 매칭되지 않으면 "미배정"으로 취급.
     const groups = new Map<string, UserAccount[]>();
     users.forEach(u => {
@@ -37,6 +37,8 @@ const buildStats = (academies: Academy[], users: UserAccount[], requests: Consul
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key)!.push(u);
     });
+    const requestGroup = (id: string) => academies.some(a => a.id === id) ? id : 'UNASSIGNED';
+    requests.forEach(r => { const key = requestGroup(r.academyId); if (!groups.has(key)) groups.set(key, []); });
 
     const now = Date.now();
 
@@ -61,7 +63,7 @@ const buildStats = (academies: Academy[], users: UserAccount[], requests: Consul
             return new Date(s.program.nextRenewalDate).getTime() - now < THIRTY_DAYS_MS;
         }).length;
 
-        const pendingRequests = requests.filter(r => r.academyId === academyId && r.status === 'PENDING').length;
+        const pendingRequests = requests.filter(r => requestGroup(r.academyId) === academyId && r.status === 'PENDING').length;
         const newSignups7d = members.filter(m => now - new Date(m.signupDate).getTime() < SEVEN_DAYS_MS).length;
 
         // 교사별 최신 점검 점수의 평균 (지점 단위 코칭 품질 지표)
@@ -117,7 +119,7 @@ const AcademyOpsTab: React.FC<AcademyOpsTabProps> = ({ academies, users, request
                 )}
             </div>
             <p className="text-sm text-gray-400 -mt-4">
-                * 학생별 "등록 과정"(회원 탭에서 편집)이 입력되면 <b>갱신 임박 인원</b>이 실제 데이터로 계산됩니다. 아직 입력 안 된 학생은 <b>다회 평가 완료 비율</b>(재등록 프록시)로 대신 표기합니다.
+                * 갱신 임박 인원은 입력된 등록 과정의 날짜로 계산합니다. 반복 평가 비율은 실제 재등록 여부를 뜻하지 않습니다. 점수는 서로 다른 문항의 결과일 수 있습니다.
             </p>
 
             <div className="bg-white rounded-[2rem] shadow-sm border border-gray-100 overflow-x-auto">
@@ -127,10 +129,10 @@ const AcademyOpsTab: React.FC<AcademyOpsTabProps> = ({ academies, users, request
                             <th className="p-6 text-xs font-black text-gray-400 uppercase">지점</th>
                             <th className="p-6 text-xs font-black text-gray-400 uppercase">학생/교사</th>
                             <th className="p-6 text-xs font-black text-gray-400 uppercase">평균 점수</th>
-                            <th className="p-6 text-xs font-black text-gray-400 uppercase">집중 케어 비율</th>
+                            <th className="p-6 text-xs font-black text-gray-400 uppercase">영역 정답률 60% 미만 결과 비율</th>
                             <th className="p-6 text-xs font-black text-gray-400 uppercase">교사 품질</th>
                             <th className="p-6 text-xs font-black text-gray-400 uppercase">갱신 임박(30일)</th>
-                            <th className="p-6 text-xs font-black text-gray-400 uppercase">재등록 프록시</th>
+                            <th className="p-6 text-xs font-black text-gray-400 uppercase">반복 평가 비율</th>
                             <th className="p-6 text-xs font-black text-gray-400 uppercase">대기 상담</th>
                             <th className="p-6 text-xs font-black text-gray-400 uppercase">최근 7일 신규</th>
                         </tr>

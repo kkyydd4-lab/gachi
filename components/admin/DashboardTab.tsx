@@ -25,8 +25,6 @@ const DashboardTab: React.FC<DashboardTabProps> = ({ assets, learningSessions })
             archivedSessions: number;
             totalAssets: number;
             topics: Set<string>;
-            difficulties: Record<string, number>;
-            sessionDifficulties: Record<string, number>;
         }> = {} as any;
 
         // Initialize
@@ -37,9 +35,7 @@ const DashboardTab: React.FC<DashboardTabProps> = ({ assets, learningSessions })
                 draftSessions: 0,
                 archivedSessions: 0,
                 totalAssets: 0,
-                topics: new Set(),
-                difficulties: { '하': 0, '중': 0, '상': 0 },
-                sessionDifficulties: { '하': 0, '중': 0, '상': 0 }
+                topics: new Set()
             };
         });
 
@@ -51,9 +47,6 @@ const DashboardTab: React.FC<DashboardTabProps> = ({ assets, learningSessions })
             if (session.status === 'APPROVED') gradeStats[g].approvedSessions++;
             else if (session.status === 'DRAFT') gradeStats[g].draftSessions++;
             else if (session.status === 'ARCHIVED') gradeStats[g].archivedSessions++;
-            // Track session difficulty
-            const d = session.difficulty || '중';
-            gradeStats[g].sessionDifficulties[d] = (gradeStats[g].sessionDifficulties[d] || 0) + 1;
         });
 
         // Assets
@@ -62,8 +55,6 @@ const DashboardTab: React.FC<DashboardTabProps> = ({ assets, learningSessions })
             if (!gradeStats[g]) return;
             gradeStats[g].totalAssets++;
             gradeStats[g].topics.add(asset.subject);
-            const d = asset.difficulty || '중';
-            gradeStats[g].difficulties[d] = (gradeStats[g].difficulties[d] || 0) + 1;
         });
 
         return gradeStats;
@@ -145,36 +136,6 @@ const DashboardTab: React.FC<DashboardTabProps> = ({ assets, learningSessions })
                                     <div className="flex justify-between">
                                         <span className="text-gray-500">주제 종류</span>
                                         <span className="font-bold text-secondary">{s.topics.size}</span>
-                                    </div>
-                                </div>
-                                {/* Difficulty Bar */}
-                                <div className="mt-4 pt-4 border-t border-gray-200">
-                                    <p className="text-xs text-gray-400 font-bold mb-2">차시 난이도 분포</p>
-                                    <div className="flex gap-1 h-2 rounded-full overflow-hidden bg-gray-200">
-                                        {s.totalSessions > 0 ? (
-                                            <>
-                                                <div
-                                                    className="bg-green-400"
-                                                    style={{ width: `${(s.sessionDifficulties['하'] / s.totalSessions) * 100}%` }}
-                                                    title={`하: ${s.sessionDifficulties['하']}`}
-                                                />
-                                                <div
-                                                    className="bg-amber-400"
-                                                    style={{ width: `${(s.sessionDifficulties['중'] / s.totalSessions) * 100}%` }}
-                                                    title={`중: ${s.sessionDifficulties['중']}`}
-                                                />
-                                                <div
-                                                    className="bg-red-400"
-                                                    style={{ width: `${(s.sessionDifficulties['상'] / s.totalSessions) * 100}%` }}
-                                                    title={`상: ${s.sessionDifficulties['상']}`}
-                                                />
-                                            </>
-                                        ) : null}
-                                    </div>
-                                    <div className="flex justify-between text-[10px] text-gray-400 mt-1">
-                                        <span>하 {s.sessionDifficulties['하']}</span>
-                                        <span>중 {s.sessionDifficulties['중']}</span>
-                                        <span>상 {s.sessionDifficulties['상']}</span>
                                     </div>
                                 </div>
                             </div>

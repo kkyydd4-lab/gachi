@@ -100,7 +100,7 @@ async function run() {
     for (let i = 0; i < gradeAssets.length; i++) {
       const asset = gradeAssets[i];
       children.push(new Paragraph({
-        text: `지문 ${i + 1}: ${asset.title} (과목: ${asset.subject}, 난이도: ${asset.difficulty})`,
+        text: `지문 ${i + 1}: ${asset.title} (과목: ${asset.subject})`,
         heading: HeadingLevel.HEADING_4,
         spacing: { before: 200, after: 100 }
       }));

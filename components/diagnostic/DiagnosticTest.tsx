@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import type { DeliveredPassage } from '../../types/assessment';
 import { renderPassageContent } from '../../utils/renderPassageContent';
+import { plainQuestionText } from '../../utils/questionText';
 
 interface DiagnosticTestProps {
     passages: DeliveredPassage[];
@@ -182,13 +183,7 @@ const DiagnosticTest: React.FC<DiagnosticTestProps> = ({
                                                 {q.category}
                                             </span>
                                             <h3 className="text-lg font-bold text-navy leading-snug">
-                                                {q.question.split(/(\[.*?\])/g).map((part, i) => {
-                                                    if (part.match(/\[.*?\]/)) {
-                                                        // Extract content inside brackets if needed, for now just remove brackets
-                                                        return <span key={i} className="text-primary">{part.replace(/[\[\]]/g, '')}</span>;
-                                                    }
-                                                    return part;
-                                                })}
+                                                {plainQuestionText(q.question)}
                                             </h3>
                                             {/* [Phase 2] 보기 박스 렌더링 */}
                                             {q.context && q.context.content && (

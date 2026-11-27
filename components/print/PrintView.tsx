@@ -3,6 +3,7 @@ import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { Asset, GradeGroupType, LearningSession, Question } from '../../types';
 import { AssetService, LearningSessionService } from '../../services/api';
 import { SAMPLE_ASSETS, SAMPLE_SESSION } from './sampleData';
+import { plainQuestionText } from '../../utils/questionText';
 import '../../src/print.css';
 
 type PrintMode = 'paper' | 'answer' | 'key';
@@ -87,7 +88,7 @@ const QuestionBlock: React.FC<{ q: NumberedQuestion }> = ({ q }) => {
         <div className="pr-q">
             <div className="pr-q-head">
                 <span className="pr-q-no">{q.no}.</span>
-                <span>{q.question}</span>
+                <span>{plainQuestionText(q.question)}</span>
             </div>
 
             {q.context?.content && (

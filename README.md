@@ -49,7 +49,10 @@ npm run test:run   # vitest
 npm run test:security # 로컬 Firestore 규칙 허용·차단 검사
 node scripts/check-server-imports.mjs # 서버 함수 import 확장자 검사
 npm run build      # 프로덕션 빌드
+node scripts/verify-deployment.mjs    # 배포된 서버 함수 점검
 ```
+
+`verify-deployment.mjs`는 배포 직후에 돌린다. 함수가 모두 기동했는지(401), 그리고 서버가 서비스 계정으로 Firestore를 읽을 수 있는지(403)를 확인한다. 관리자 토큰으로 호출하므로 운영 데이터에 아무것도 남기지 않는다. 503이 나오면 `FIREBASE_SERVICE_ACCOUNT_JSON`이 없거나 잘못된 것이며, 그 상태에서는 학생이 진단을 시작할 수 없다.
 
 서버 함수(`api/`)의 상대 import는 **반드시 `.js` 확장자를 붙인다** (소스가 `.ts`라도). Vercel 함수는 Node ESM으로 실행되는데 확장자가 없으면 `ERR_MODULE_NOT_FOUND`로 죽는다. 루트 `tsconfig.json`은 브라우저 번들러 기준이라 이를 통과시키므로 `tsc -b`도 `npm run build`도 잡지 못하고, 배포 후에야 해당 함수만 500 `FUNCTION_INVOCATION_FAILED`로 응답한다. `tsconfig.api.json`이 같은 코드를 Node ESM 규칙으로 다시 읽어 확장자 누락만 걸러낸다.
 

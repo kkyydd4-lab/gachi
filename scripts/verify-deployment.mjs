@@ -23,6 +23,7 @@
 import { readFileSync } from 'node:fs';
 import { initializeApp } from 'firebase/app';
 import { getAuth, signInWithEmailAndPassword } from 'firebase/auth';
+import { getFirestore, doc, setDoc, deleteDoc } from 'firebase/firestore';
 
 function loadEnv() {
     const out = {};
@@ -72,17 +73,20 @@ const adminPw = process.env.ADMIN_PW || env.ADMIN_PW;
 if (!adminPw) {
     console.log('  건너뜀 — .env.local 에 ADMIN_ID / ADMIN_PW 가 없다.');
 } else {
-    const auth = getAuth(initializeApp({
+    const app = initializeApp({
         apiKey: env.VITE_FIREBASE_API_KEY,
         authDomain: env.VITE_FIREBASE_AUTH_DOMAIN,
         projectId: env.VITE_FIREBASE_PROJECT_ID,
         appId: env.VITE_FIREBASE_APP_ID,
-    }));
+    });
+    const auth = getAuth(app);
     const email = adminId.includes('@') ? adminId : `${adminId}@gachi.in`;
     let token;
+    let uid;
     try {
         const cred = await signInWithEmailAndPassword(auth, email, adminPw);
         token = await cred.user.getIdToken();
+        uid = cred.user.uid;
         console.log(`  관리자 로그인: ${email}`);
     } catch (e) {
         console.log(`  ❌ 로그인 실패 (${email}): ${e.code || e.message}`);
@@ -102,6 +106,37 @@ if (!adminPw) {
         } else {
             console.log(`  ⚠️ /api/assessment ${status} — 예상 밖: ${text}`);
             failed = true;
+        }
+    }
+
+    // 검사 3 — 배포된 firestore.rules 가 새 것인가.
+    //
+    // test_sessions 는 두 규칙에서 갈린다.
+    //   옛 규칙: allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid
+    //   새 규칙: allow write: if false
+    // 그래서 관리자가 자기 userId 로 쓰기를 시도해 보면 구별된다.
+    // 거부당하는 것이 정상이고, 그 경우 아무것도 남지 않는다.
+    if (uid) {
+        console.log('\n── 검사 3: 새 보안 규칙이 적용됐는가 ──');
+        const probeRef = doc(getFirestore(app), 'test_sessions', `verify-rules-${Date.now()}`);
+        try {
+            await setDoc(probeRef, { userId: uid });
+            console.log('  ❌ test_sessions 쓰기가 통과했다 — 아직 옛 규칙이다.');
+            console.log('     Firebase 콘솔에서 firestore.rules 를 게시할 것.');
+            failed = true;
+            try {
+                await deleteDoc(probeRef); // 옛 규칙에서는 관리자가 지울 수 있다
+                console.log('     (검사로 생긴 문서는 지웠다)');
+            } catch {
+                console.log(`     ⚠️ 검사로 생긴 문서가 남았다: ${probeRef.path}`);
+            }
+        } catch (e) {
+            if (String(e.code) === 'permission-denied') {
+                console.log('  ✅ test_sessions 쓰기가 차단됐다 — 새 규칙이 적용됐다.');
+            } else {
+                console.log(`  ⚠️ 예상 밖 오류: ${e.code || e.message}`);
+                failed = true;
+            }
         }
     }
 }

@@ -44,6 +44,13 @@ const MARKUP = /([㉠-㉯])?\[(?:밑줄|문장밑줄):[^\]]*\]/g;
 const BLANK_WITH_MARKER = /([㉠-㉯])\[빈칸\]/g;
 const BLANK = /\[빈칸\]/g;
 
+// 마크업 대신 따옴표로 낱말을 적어 둔 경우도 같은 문제다.
+//   밑줄 친 ㉠'전달하는'과 문맥상 의미가 가장 가까운 것은?
+// ⚠️ 반드시 마커 바로 뒤만 지울 것. 발문에는 지문이 정의한 개념을 따옴표로
+//    가리키는 경우가 있는데("이 글에서 설명하는 '시간적 배경'에 대한…"),
+//    그것까지 지우면 무엇을 묻는지 알 수 없게 된다.
+const QUOTED_AFTER_MARKER = /([㉠-㉯])\s*['"‘’“”][^'"‘’“”]{1,30}['"‘’“”]/g;
+
 /** 받침으로 끝나는 마커(㉠~㉭) 뒤의 조사를 바로잡는다. */
 const PARTICLES = [
     [/([㉠-㉭])와(?![가-힣])/g, '$1과'],
@@ -58,7 +65,8 @@ function strip(stem) {
     let out = stem
         .replace(MARKUP, (_m, marker) => marker ?? '')
         .replace(BLANK_WITH_MARKER, '$1')
-        .replace(BLANK, '빈칸');
+        .replace(BLANK, '빈칸')
+        .replace(QUOTED_AFTER_MARKER, '$1');
     for (const [re, to] of PARTICLES) out = out.replace(re, to);
     // ⚠️ 공백을 정리하지 말 것.
     //    빈칸은 '(   ㉮   )' 처럼 괄호 안 공백으로 자리를 만든다. 공백을 줄이면

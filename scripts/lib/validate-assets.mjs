@@ -113,6 +113,20 @@ export function validate(assets, opts = {}) {
       totalQuestions++;
 
       if (!q.question || !String(q.question).trim()) errors.push(`${qt} 문제 본문 비어 있음`);
+
+      // 발문이 낱말을 밝혀 버리면 지문을 볼 필요가 없어진다
+      // (docs/question-types.md 의 '절대 규칙 1').
+      //   ✖ 밑줄 친 ㉠[밑줄:꼼꼼하게]와 의미가 가장 가까운 것은?
+      //   ✖ 밑줄 친 ㉠'전달하는'과 문맥상 의미가 가장 가까운 것은?
+      //   ✔ 밑줄 친 ㉠과 의미가 가장 가까운 것은?
+      // 고치는 법: node scripts/strip-question-markup.mjs <파일명> --apply
+      const stem = String(q.question || '');
+      if (/\[(?:밑줄|문장밑줄)[:\]]|\[빈칸\]/.test(stem))
+        errors.push(`${qt} 발문에 지문용 마크업이 들어 있음 — 화면·인쇄물에 그대로 노출된다`);
+      // 마커 바로 뒤의 따옴표만 본다. 지문이 정의한 개념을 가리키는 따옴표
+      // ("이 글에서 설명하는 '시간적 배경'…")는 정상이므로 건드리지 않는다.
+      if (/[㉠-㉯]\s*['"‘’“”][^'"‘’“”]{1,30}['"‘’“”]/.test(stem))
+        warns.push(`${qt} 발문이 밑줄 친 낱말을 그대로 적어 둠 — 지문을 보지 않아도 풀린다`);
       if (opts.length !== 5) errors.push(`${qt} 선택지가 ${opts.length}개 (5개여야 함)`);
       if (opts.some(o => !o || !String(o).trim())) errors.push(`${qt} 빈 선택지 포함`);
       if (new Set(opts.map(o => String(o).trim())).size !== opts.length) errors.push(`${qt} 중복 선택지`);

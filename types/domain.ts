@@ -364,7 +364,7 @@ export interface LearningSession {
     createdAt: string;
     authoringVersion?: 'gachi-assessment-v1';
     contentHash?: string;
-    authoredPackage?: import('./assessmentAuthoring').AssessmentPackage;
+    authoredPackage?: import('./assessmentAuthoring.js').AssessmentPackage;
 }
 
 export interface AdminConfig {

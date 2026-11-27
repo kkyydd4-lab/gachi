@@ -1,5 +1,5 @@
-import { AUTHORING_VERSION, type AssessmentPackage, type PackageInspection, type AuthoredQuestion } from '../types/assessmentAuthoring';
-import { ASSESSMENT_CATEGORIES } from './assessment';
+import { AUTHORING_VERSION, type AssessmentPackage, type PackageInspection, type AuthoredQuestion } from '../types/assessmentAuthoring.js';
+import { ASSESSMENT_CATEGORIES } from './assessment.js';
 
 const GRADES = ['초등 저학년', '초등 중학년', '초등 고학년', '중등'] as const;
 const plain = (text: string) => text.replace(/[㉠-㉯]?\[(?:밑줄|문장밑줄):([^\]]*)\]/g, '$1');

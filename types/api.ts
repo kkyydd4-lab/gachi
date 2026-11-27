@@ -22,12 +22,12 @@ export interface QuestionLog {
 export interface TestSession {
     // 브라우저 복구용 원본. Firebase 로그에는 전송하지 않는다.
     delivery?: {
-        passages: import('./domain').DiagnosticPassage[];
+        passages: import('./domain.js').DiagnosticPassage[];
         learningSessionId: string;
-        gradeGroup: import('./domain').GradeGroupType;
+        gradeGroup: import('./domain.js').GradeGroupType;
         deadlineAt: number;
     };
-    pendingResult?: import('./domain').TestResult;
+    pendingResult?: import('./domain.js').TestResult;
     sessionId: string;           // 고유 세션 ID
     userId: string;              // 유저 ID (Firebase auth uid)
     userInfo: {

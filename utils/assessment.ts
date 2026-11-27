@@ -1,4 +1,4 @@
-import { DiagnosticPassage, TestResult, CompetencyData, AssessmentResponseRecord } from '../types';
+import { DiagnosticPassage, TestResult, CompetencyData, AssessmentResponseRecord } from '../types.js';
 import { buildDomainResults, buildErrorPattern, attachErrorCodes } from './scoring.js';
 
 export const ASSESSMENT_CATEGORIES = ['어휘력', '사실적 이해', '추론적 이해', '비판적 이해', '구조적 이해'] as const;

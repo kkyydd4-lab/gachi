@@ -1,4 +1,4 @@
-import type { DiagnosticPassage, Question, GradeGroupType, TestResult } from './domain';
+import type { DiagnosticPassage, Question, GradeGroupType, TestResult } from './domain.js';
 export type DeliveredQuestion = Pick<Question, 'id' | 'category' | 'question' | 'options' | 'type' | 'context'>;
 export type DeliveredPassage = Omit<DiagnosticPassage, 'questions'> & { questions: DeliveredQuestion[] };
 export interface ServerAssessment {

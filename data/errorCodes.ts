@@ -1,4 +1,4 @@
-import { ErrorCode, GradeGroupType } from '../types/domain';
+import { ErrorCode, GradeGroupType } from '../types/domain.js';
 
 /**
  * 오답 진단 코드 7종.

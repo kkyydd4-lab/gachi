@@ -1,6 +1,6 @@
 import {
     Question, BandLevel, DomainResult, ErrorPatternItem, ErrorCode, WrongAnswerRecord,
-} from '../types/domain';
+} from '../types/domain.js';
 import {
     DOMAIN_OF_CATEGORY, REPORT_DOMAINS, MIN_ITEMS_FOR_BAND, ERROR_PATTERN_THRESHOLD,
 } from '../data/errorCodes.js';

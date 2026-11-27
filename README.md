@@ -47,8 +47,11 @@ npm run dev        # http://localhost:3000
 npx tsc -b         # 타입 체크
 npm run test:run   # vitest
 npm run test:security # 로컬 Firestore 규칙 허용·차단 검사
+node scripts/check-server-imports.mjs # 서버 함수 import 확장자 검사
 npm run build      # 프로덕션 빌드
 ```
+
+서버 함수(`api/`)의 상대 import는 **반드시 `.js` 확장자를 붙인다** (소스가 `.ts`라도). Vercel 함수는 Node ESM으로 실행되는데 확장자가 없으면 `ERR_MODULE_NOT_FOUND`로 죽는다. 루트 `tsconfig.json`은 브라우저 번들러 기준이라 이를 통과시키므로 `tsc -b`도 `npm run build`도 잡지 못하고, 배포 후에야 해당 함수만 500 `FUNCTION_INVOCATION_FAILED`로 응답한다. `tsconfig.api.json`이 같은 코드를 Node ESM 규칙으로 다시 읽어 확장자 누락만 걸러낸다.
 
 규칙 검사는 Java 21+와 Node.js 20+가 필요하다. `demo-gachi-security` 프로젝트와 로컬 127.0.0.1:8095만 사용하며 운영 Firebase에 연결하지 않는다. 첫 실행 시 Firebase 에뮬레이터 다운로드에 인터넷이 필요하다. Windows에서는 `.tools/java21/<JRE 폴더>/bin/java.exe`가 있으면 해당 로컬 런타임을 사용한다. `.tools/`와 검사 로그는 버전 관리에서 제외한다.
 

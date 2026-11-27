@@ -1,0 +1,22 @@
+{
+  // 서버 함수 전용 검사 설정.
+  //
+  // 루트 tsconfig 는 브라우저 번들러 기준(moduleResolution: bundler)이라
+  // 확장자 없는 상대 import 를 통과시킨다. 그런데 Vercel 함수는 Node ESM 으로
+  // 실행되므로 확장자가 없으면 ERR_MODULE_NOT_FOUND 로 죽는다.
+  // 배포 전까지 모르고, 배포하면 그 함수만 500 FUNCTION_INVOCATION_FAILED 가 된다.
+  //
+  //   npx tsc -p tsconfig.api.json
+  //
+  // 오류가 나면 상대 import 끝에 '.js' 를 붙인다. (소스가 .ts 라도 '.js' 로 쓴다)
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "allowImportingTsExtensions": false,
+    "noEmit": true,
+    "lib": ["ES2022"],
+    "jsx": "react-jsx"
+  },
+  "include": ["api/**/*.ts"]
+}

@@ -1,4 +1,4 @@
-import type { GradeGroupType, Question, LearningSession } from './domain';
+import type { GradeGroupType, Question, LearningSession } from './domain.js';
 export const AUTHORING_VERSION = 'gachi-assessment-v1' as const;
 export interface AuthoredQuestion extends Omit<Question, 'id' | 'reviewStatus'> {
     evidenceQuotes: string[];

@@ -1,4 +1,4 @@
-import type { ResponseCriterion, ResponseJudgment, ResponseHelp } from '../types/shortResponse';
+import type { ResponseCriterion, ResponseJudgment, ResponseHelp } from '../types/shortResponse.js';
 export const RESPONSE_RUBRIC_VERSION = 'reading-explanation-v1' as const;
 export const RESPONSE_JUDGMENTS: Record<ResponseJudgment, string> = {
     CONFIRMED: '확인됨', PARTIAL: '부분적으로 확인됨', UNOBSERVED: '이 응답에서는 확인되지 않음',

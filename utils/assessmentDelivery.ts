@@ -1,4 +1,4 @@
-import { Asset, DiagnosticPassage, GradeGroupType, LearningSession, TestSession } from '../types';
+import { Asset, DiagnosticPassage, GradeGroupType, LearningSession, TestSession } from '../types.js';
 import { ASSESSMENT_CATEGORIES } from './assessment.js';
 
 export const isApproved = (item: { status?: string }) => item.status === 'APPROVED';
